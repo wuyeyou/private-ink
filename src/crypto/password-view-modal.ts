@@ -16,6 +16,7 @@ class PasswordViewModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass("pickpen-form-modal");
 		this.titleEl.setText("仓库密码");
 		this.contentEl.createEl("p", {
 			text: "以下是本设备留存的该仓库密码，可复制后妥善保存。",

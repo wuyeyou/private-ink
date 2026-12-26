@@ -2,13 +2,13 @@
 // HistoryModal：分页列出 file_version 历史 → 点选显示与当前文件的 diff 对比 → 行内确认「恢复此版本」
 // （下载历史内容写回当前路径 → 刷新打开视图 → requestRun 触发同步上传为新版本，旧版本保留）。
 
+import { enableRowKeyboard, historyNavigation, useCompactHistory } from "./history-navigation";
 import {
 	ButtonComponent,
 	Component,
 	MarkdownRenderer,
 	Modal,
 	Notice,
-	Platform,
 	TFile,
 	ToggleComponent,
 } from "obsidian";
@@ -125,6 +125,9 @@ class HistoryModal extends Modal {
 	private versions: FileVersionInfo[] = [];
 	private pageToken = "";
 	private hasMore = false;
+	private readonly compact = useCompactHistory(this);
+	private navigate!: ReturnType<typeof historyNavigation>;
+	private listScroll = 0;
 	private loading = false;
 	private selected: FileVersionInfo | null = null;
 	private closed = false;
@@ -157,7 +160,6 @@ class HistoryModal extends Modal {
 		this.currentPath = currentPath;
 		this.displayPath = displayPath;
 		this.modalEl.classList.add("pickpen-history-modal");
-		if (Platform.isMobile) this.modalEl.classList.add("is-mobile");
 	}
 
 	async onOpen(): Promise<void> {
@@ -173,7 +175,7 @@ class HistoryModal extends Modal {
 				return;
 			}
 		}
-		if (Platform.isMobile) {
+		if (this.compact) {
 			await this.openMobile();
 			return;
 		}
@@ -189,7 +191,7 @@ class HistoryModal extends Modal {
 				this.pageToken = "";
 				void this.loadVersions(true);
 			});
-		contentEl.createDiv({ cls: "pickpen-history-path", text: this.displayPath });
+		contentEl.createDiv({ cls: "pickpen-history-path", text: this.displayPath, attr: { title: this.displayPath } });
 		// 双栏：左列表 / 右预览
 		const split = contentEl.createDiv({ cls: "pickpen-history-split" });
 		const listPane = split.createDiv({ cls: "pickpen-history-list-pane" });
@@ -218,9 +220,16 @@ class HistoryModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass("pickpen-history-mobile-content");
 		this.setTitle(this.mobileTitle());
-		const header = this.titleEl.parentElement;
-		if (!header) throw new Error("版本历史弹窗缺少标题栏");
-		header.addClass("pickpen-history-mobile-header");
+		this.navigate = historyNavigation(this, () => {
+			if (this.restoring) return;
+			this.selectionGeneration++;
+			this.renderGeneration++;
+			this.disposeMarkdown();
+			this.selected = null;
+			this.resetSelectedContent();
+			this.renderMobileListScreen();
+			this.listEl.scrollTop = this.listScroll;
+		}, () => void this.loadVersions(true));
 		this.mobileMainEl = contentEl.createDiv({ cls: "pickpen-history-mobile-main" });
 		this.renderMobileListScreen();
 		await this.loadVersions(true);
@@ -233,9 +242,10 @@ class HistoryModal extends Modal {
 	}
 
 	private renderMobileListScreen(): void {
+		this.navigate(false);
 		this.mobileMainEl.empty();
 		this.mobileMainEl.removeClass("is-detail");
-		this.listEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-list is-mobile" });
+		this.listEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-list pickpen-compact" });
 		if (this.loading && this.versions.length === 0) {
 			this.renderLoading(this.listEl, "正在加载版本历史…");
 		} else if (this.versions.length > 0) {
@@ -280,9 +290,9 @@ class HistoryModal extends Modal {
 			.setDisabled(true)
 			.onClick(() => this.renderRestoreConfirmation(v));
 
-		this.restoreRowEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-restore is-mobile" });
-		this.previewHeadEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-preview-head is-mobile" });
-		this.previewBodyEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-preview-body is-mobile markdown-preview-view" });
+		this.restoreRowEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-restore pickpen-compact" });
+		this.previewHeadEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-preview-head pickpen-compact" });
+		this.previewBodyEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-preview-body pickpen-compact markdown-preview-view" });
 	}
 
 	private renderDesktopActions(v: FileVersionInfo): void {
@@ -316,6 +326,8 @@ class HistoryModal extends Modal {
 		this.resetSelectedContent();
 		this.selected = v;
 		if (mobile) {
+			this.listScroll = this.listEl.scrollTop;
+			this.navigate(true);
 			this.renderMobileDetailScreen(v);
 		} else {
 			this.renderPreviewHead(v);
@@ -376,19 +388,18 @@ class HistoryModal extends Modal {
 		this.restoreRowEl.empty();
 		this.restoreRowEl.createDiv({
 			cls: "pickpen-history-confirm-text",
-			text: Platform.isMobile
+			text: this.compact
 				? "将用此版本覆盖当前文件，历史版本会保留。确认？"
 				: `将用此版本内容覆盖当前文件（${this.displayPath}），历史版本保留。确认？`,
 		});
 		new ButtonComponent(this.restoreRowEl)
 			.setButtonText("确认恢复")
 			.setDestructive()
-			.setCta()
 			.onClick(() => void this.restore(v, this.selectedContent ?? undefined));
 		new ButtonComponent(this.restoreRowEl)
 			.setButtonText("取消")
 			.onClick(() => {
-				if (Platform.isMobile) this.restoreRowEl.empty();
+				if (this.compact) this.restoreRowEl.empty();
 				else this.renderDesktopActions(v);
 			});
 	}
@@ -399,9 +410,7 @@ class HistoryModal extends Modal {
 		const generation = ++this.renderGeneration;
 		this.disposeMarkdown();
 		this.previewBodyEl.empty();
-		// 移动端提交信息已在版本列表单独一行展示，内容区不再重复
-		if (Platform.isMobile) this.previewHeadEl.empty();
-		else this.renderPreviewHead(v);
+		this.renderPreviewHead(v);
 
 		if (this.selectedBinary || this.selectedText === null) {
 			this.previewBodyEl.createDiv({ cls: "pickpen-vault-message", text: "二进制内容，无法预览（仍可恢复）" });
@@ -437,7 +446,7 @@ class HistoryModal extends Modal {
 			return;
 		}
 		if (this.currentMissing) {
-			this.previewHeadEl.createSpan({ text: "当前文件已删除，历史内容相对空文件显示为新增" });
+			this.previewHeadEl.createSpan({ text: "当前文件已删除，历史内容以删除行显示" });
 		}
 		renderDiff(this.previewBodyEl, diffTexts(this.selectedText, this.currentText));
 	}
@@ -491,7 +500,7 @@ class HistoryModal extends Modal {
 		this.loading = true;
 		if (first && this.versions.length === 0) this.renderLoading(this.listEl, "正在加载版本历史…");
 		try {
-			const resp = await this.plugin.remote.listFileVersions(this.fileId, PAGE_SIZE, this.pageToken);
+			const resp = await this.plugin.remote.listFileVersions(this.fileId, PAGE_SIZE, first ? "" : this.pageToken);
 			if (this.closed) return;
 			// 冷启动时 Head 可能还没把 pathEncryptionVersion 带回来：以响应里的逐行标志为准，
 			// 需要时补一次解锁，避免整页都显示「无法解密路径」。
@@ -558,7 +567,7 @@ class HistoryModal extends Modal {
 			return;
 		}
 		for (const v of this.versions) {
-			this.renderItem(v, Platform.isMobile);
+			this.renderItem(v, this.compact);
 		}
 		if (this.hasMore) {
 			const more = this.listEl.createDiv({ cls: "pickpen-history-load-more" });
@@ -589,13 +598,14 @@ class HistoryModal extends Modal {
 		if (v.state === FileVersionState.FILE_VERSION_DELETED) {
 			meta.createDiv({ cls: "pickpen-history-badge is-deleted", text: "已删除" });
 		}
-		// 移动端把提交信息放在列表里单独一行（一行省略），详情页不再重复
+		// 移动端列表单行摘要，详情展示完整信息
 		if (mobile && v.message) {
 			item.createDiv({ cls: "pickpen-history-item-message", text: v.message });
 		}
 		if (v.path !== this.currentPath) {
 			item.createDiv({ cls: "pickpen-history-item-path", text: `当时路径：${v.path}` });
 		}
+		enableRowKeyboard(item);
 		item.addEventListener("click", () => {
 			void this.selectVersion(v, mobile);
 		});
@@ -604,6 +614,7 @@ class HistoryModal extends Modal {
 	// renderPreviewHead 预览头部元信息
 	private renderPreviewHead(v: FileVersionInfo): void {
 		this.previewHeadEl.empty();
+		if (this.compact) this.previewHeadEl.createSpan({ text: this.displayPath });
 		this.previewHeadEl.createSpan({ text: formatHistoryTime(v.createdAt) });
 		this.previewHeadEl.createSpan({ text: `r${v.revision}` });
 		this.previewHeadEl.createSpan({ text: formatHistorySize(v.size) });
@@ -616,7 +627,7 @@ class HistoryModal extends Modal {
 		this.renderCommitInfo(v);
 	}
 
-	// renderCommitInfo 提交信息（桌面预览头；移动端在版本列表展示）
+	// renderCommitInfo 提交信息
 	private renderCommitInfo(v: FileVersionInfo): void {
 		if (!v.message) return;
 		this.previewHeadEl.createDiv({
@@ -640,7 +651,7 @@ class HistoryModal extends Modal {
 		}
 		this.restoring = true;
 		this.restoreRowEl.empty();
-		if (Platform.isMobile) {
+		if (this.compact) {
 			this.updateActions(true);
 			this.renderLoading(this.restoreRowEl, cachedContent ? "正在写回…" : "正在下载并写回…");
 		} else {
@@ -690,7 +701,7 @@ class HistoryModal extends Modal {
 	}
 
 	private resetRestoreUi(v: FileVersionInfo): void {
-		if (Platform.isMobile) {
+		if (this.compact) {
 			this.restoreRowEl.empty();
 			this.updateActions(false);
 			return;

@@ -1,4 +1,4 @@
-/* Pickpen Sync 设置与仓库管理：状态卡片、仓库卡片与诊断信息样式（跟随 Obsidian 主题变量） */
+/* Private Ink 设置与仓库管理：状态卡片、仓库卡片与诊断信息样式（跟随 Obsidian 主题变量） */
 
 .pickpen-status-card {
 	display: flex;
@@ -360,14 +360,10 @@
 	margin: 0 0 var(--size-4-1);
 }
 
-/* 卡片列表容器：仓库较多时列表区内滚动 */
 .pickpen-vault-list {
-	display: flex;
-	flex-direction: column;
-	gap: var(--size-4-2);
-	max-height: 55vh;
-	overflow-y: auto;
-	overflow-x: hidden; /* 仅 overflow-y 会按规范把 overflow-x 也计算成 auto，卡片溢出将变成列表内横向滚动 */
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--size-4-3);
 }
 
 /* 仓库卡片（新建表单卡片复用此样式） */
@@ -384,37 +380,34 @@
 	background: color-mix(in srgb, var(--interactive-accent) 8%, var(--background-secondary));
 }
 
-/* 头部行：名称 + 徽标组 */
-.pickpen-vault-card-head {
+.pickpen-vault-card-head,
+.pickpen-vault-badges,
+.pickpen-vault-actions,
+.pickpen-vault-edit,
+.pickpen-setup-actions {
 	display: flex;
 	align-items: center;
+	flex-wrap: wrap;
 	gap: var(--size-4-2);
 }
 
 .pickpen-vault-card-name {
-	flex: 0 1 auto; /* 按内容宽度，让紧随其后的 revision 贴住名称；空间不足时才收缩出省略号 */
-	min-width: 0;
-	font-weight: 600;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	flex-basis: 100%;
+	font-weight: var(--font-semibold);
 }
 
-.pickpen-vault-badges {
-	flex: none;
-	margin-left: auto; /* 状态徽标靠右，与左侧的名称+revision 分开 */
-	display: flex;
-	gap: var(--size-4-2);
+.pickpen-vault-meta {
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
 }
 
-/* 状态徽标（胶囊） */
 .pickpen-vault-badge {
-	flex: none;
+	max-width: 100%;
 	padding: 1px 8px;
 	border-radius: 999px;
 	font-size: var(--font-ui-smaller);
 	line-height: 1.6;
-	white-space: nowrap;
+	white-space: normal;
 }
 
 .pickpen-vault-badge.is-empty {
@@ -434,82 +427,47 @@
 }
 
 /* 新建仓库表单里的端到端加密开关（与输入框、按钮同处一行） */
-.pickpen-vault-encrypt {
-	flex: none;
-	display: flex;
-	align-items: center;
-	gap: var(--size-4-1);
-	font-size: var(--font-ui-smaller);
-	color: var(--text-muted);
-	white-space: nowrap;
+.pickpen-vault-form > summary {
+	cursor: pointer;
+	padding-block: var(--size-4-3);
+	font-weight: var(--font-medium);
 }
 
-.pickpen-vault-encrypt-label {
-	cursor: default;
-}
-
-/* 底部行：操作按钮组（右对齐） */
-.pickpen-vault-card-foot {
-	display: flex;
-	align-items: center;
-	justify-content: flex-end;
-	flex-wrap: wrap; /* 窄窗口兜底：宁可换行，不要横向溢出被裁切 */
-	gap: var(--size-4-2);
-	margin-top: var(--size-4-2);
-}
-
-.pickpen-vault-meta {
-	flex: none; /* 与名称、徽标同行：不参与伸缩，剩余空间全给名称 */
-	min-width: 0;
-	font-family: var(--font-monospace);
-	font-size: var(--font-ui-smaller);
-	color: var(--text-muted);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-.pickpen-vault-actions {
-	flex: none;
-	display: flex;
-	flex-wrap: wrap; /* 窄窗口兜底 */
-	gap: var(--size-4-2);
-}
-
-/* 行内编辑/删除确认态：替换卡片内容区（卡片壳保留，布局稳定） */
-.pickpen-vault-edit {
-	display: flex;
-	align-items: center;
-	gap: var(--size-4-2);
-}
-
-.pickpen-vault-edit input {
-	flex: 1;
-	min-width: 0;
-}
-
-.pickpen-vault-confirm-text {
-	flex: 1;
-	min-width: 0;
-	font-size: var(--font-ui-small);
-	color: var(--text-error);
-}
-
-/* 新建仓库表单卡片 */
 .pickpen-vault-create {
-	display: flex;
-	align-items: center;
-	flex-wrap: wrap; /* 窄窗口兜底 */
-	gap: var(--size-4-2);
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: var(--size-4-3);
 	margin-bottom: var(--size-4-3);
 }
 
-.pickpen-vault-create input {
-	flex: 1;
+.pickpen-vault-create > input,
+.pickpen-vault-edit input {
+	width: 100%;
 	min-width: 0;
 }
 
-/* 加载中 / 空列表 / 错误提示 */
+.pickpen-vault-encrypt {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	flex-wrap: wrap;
+}
+
+.pickpen-vault-encrypt-label { flex: 1; }
+.pickpen-vault-encrypt .checkbox-container { flex: none; order: 1; }
+.pickpen-vault-encrypt-hint { flex-basis: 100%; order: 2; color: var(--text-muted); }
+
+.pickpen-vault-actions,
+.pickpen-setup-actions {
+	margin-top: var(--size-4-3);
+	justify-content: flex-end;
+}
+
+.pickpen-vault-confirm-text {
+	flex-basis: 100%;
+	color: var(--text-error);
+}
+
 .pickpen-vault-message {
 	padding: var(--size-4-4) 0;
 	text-align: center;
@@ -521,77 +479,62 @@
 	color: var(--text-error);
 }
 
-/* ===== 仓库管理弹窗：移动端降级 =====
-   弹窗按桌面 620px 设计，手机视口 369px、卡片内可用仅 266px，需收小按钮并让各行换行 */
-
-/* 卡片头部：名称 + 徽标 + revision 同行，收紧间距把空间尽量留给名称 */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-card-head {
-	flex-wrap: wrap; /* 极窄屏兜底 */
-	gap: 6px;
+.pickpen-vault-header,
+.pickpen-history-header {
+	padding-inline-end: max(44px, 3em);
 }
 
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-badges {
-	gap: 4px;
+.pickpen-vault-header > button { flex: none; min-width: 36px; }
+.pickpen-vault-manager-modal,
+.pickpen-form-modal,
+.pickpen-settings-section,
+.pickpen-history-preview-head,
+.pickpen-confirm-body {
+	overflow-wrap: anywhere;
 }
 
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-badge {
-	padding: 1px 6px;
-}
+.pickpen-settings-section .setting-item-info,
+.pickpen-settings-section .setting-item-control { min-width: 0; }
 
-/* 底部行只剩按钮组：撑满整行，按钮自左排起 */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-card-foot {
-	flex-direction: column;
-	align-items: stretch;
-	gap: var(--size-4-1);
-}
+@media (max-width: 600px), (pointer: coarse) {
+	:is(.pickpen-vault-manager-modal, .pickpen-setup-guide-modal, .pickpen-form-modal,
+		.pickpen-manual-sync-modal, .pickpen-exclude-modal) .modal-content {
+		padding-bottom: max(var(--size-4-3), env(safe-area-inset-bottom));
+		scroll-padding-block: var(--size-4-4);
+	}
 
-/* 操作按钮：字号与内边距收小后四个按钮回到单行（约 248px / 可用 266px） */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-actions {
-	gap: 6px;
-}
+	.pickpen-account-section .setting-item:has(input:not([type=checkbox])),
+	.pickpen-form-modal .setting-item:has(.pickpen-password-field) {
+		flex-direction: column;
+		align-items: stretch;
+		gap: var(--size-4-2);
+	}
 
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-actions > button {
-	font-size: var(--font-ui-smaller);
-	padding: 4px 8px;
-	/* 高度不设：沿用 Obsidian 移动端 --input-height(44px) 的触控目标，只收窄不压扁 */
-}
+	.pickpen-account-section .setting-item-control:has(input:not([type=checkbox])),
+	.pickpen-account-section .setting-item-control input:not([type=checkbox]),
+	.pickpen-form-modal .setting-item-control:has(.pickpen-password-field) {
+		width: 100%;
+		min-width: 0;
+	}
 
-/* 顶部「刷新列表」按钮同样收小 */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-header > button {
-	font-size: var(--font-ui-smaller);
-	padding: 4px 8px;
-	/* 高度不设：沿用 Obsidian 移动端 --input-height(44px) 的触控目标，只收窄不压扁 */
-}
+	.pickpen-vault-actions > button,
+	.pickpen-vault-edit > button,
+	.pickpen-setup-actions > button {
+		flex: 1 0 auto;
+		width: auto;
+	}
 
-/* 新建表单：输入框独占一行（原被开关与按钮挤到 47px），开关与按钮在第二行分列两端 */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-create {
-	justify-content: space-between;
-}
+	:is(.pickpen-vault-manager-modal, .pickpen-form-modal, .pickpen-setup-guide-modal,
+		.pickpen-exclude-modal, .pickpen-manual-sync-modal) :is(button:not(.pickpen-password-toggle), input:not([type=checkbox]), summary) {
+		min-height: 44px;
+	}
 
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-create > input {
-	flex: 1 1 100%;
-}
-
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-create > button {
-	font-size: var(--font-ui-smaller);
-	padding: 4px 8px;
-	/* 高度不设：沿用 Obsidian 移动端 --input-height(44px) 的触控目标，只收窄不压扁 */
-}
-
-/* 加密开关：整行都是可点区域（vault-manager.ts 在整行挂了点击切换） */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-encrypt {
-	min-height: 38px;
-	cursor: pointer;
-}
-
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-encrypt-label {
-	cursor: pointer;
-}
-
-/* 取消列表内滚动：卡片变高后由弹窗统一滚动，避免移动端嵌套滚动 */
-.pickpen-vault-manager-modal.is-mobile .pickpen-vault-list {
-	max-height: none;
-	overflow: visible;
+	.pickpen-vault-header > button { min-width: 44px; width: 44px; }
+	.pickpen-account-section input:not([type=checkbox]) { min-height: 44px; }
+	.pickpen-status-conflict { display: inline-flex; align-items: center; min-height: 44px; }
+	.pickpen-exclude-picker { flex-wrap: wrap; }
+	.pickpen-exclude-picker .dropdown { flex-basis: 100%; }
+	.pickpen-exclude-item button { flex: none; width: auto; }
 }
 
 /* 「查看密码」弹窗里的密码明文：等宽、可整体选中复制 */
@@ -617,7 +560,7 @@
 }
 
 body.is-mobile .pickpen-password-field {
-	--pickpen-toggle-pad: var(--size-2-3, 6px);
+	--pickpen-toggle-pad: 12px;
 }
 
 /* 类名 + 元素名加权，压过 input[type='password'] 的基础 padding（与之同特异性、同为简写属性） */
@@ -700,7 +643,7 @@ body.is-mobile .pickpen-password-field {
 /* 左列表（窄而紧凑：时间靠左、大小靠右，中间空隙小） */
 .pickpen-history-list-pane {
 	flex: none;
-	width: 200px;
+	width: clamp(210px, 26vw, 270px);
 	overflow-y: auto;
 	border-right: 1px solid var(--background-modifier-border);
 	padding-right: var(--size-4-2);
@@ -713,6 +656,7 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-history-item {
+	flex: none;
 	padding: var(--size-4-1) var(--size-4-2);
 	background: var(--background-secondary);
 	border: 1px solid var(--background-modifier-border);
@@ -729,6 +673,7 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-history-item-meta {
+	flex-wrap: wrap;
 	display: flex;
 	align-items: center;
 	gap: 2px;
@@ -736,13 +681,15 @@ body.is-mobile .pickpen-password-field {
 	color: var(--text-normal);
 }
 
-/* 时间靠左（自然宽度，过长省略）；大小 margin-left:auto 推到最右，徽标紧跟其后 */
 .pickpen-history-item-time {
-	flex: 0 1 auto;
-	min-width: 0;
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	font-variant-numeric: tabular-nums;
+	overflow-wrap: anywhere;
+}
+
+.pickpen-history-filename {
+	font-weight: var(--font-semibold);
+	overflow-wrap: anywhere;
+	margin-bottom: var(--size-4-1);
 }
 
 .pickpen-history-item-size {
@@ -771,12 +718,10 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-history-item-path {
-	margin-top: 1px;
+	margin-top: var(--size-4-1);
 	font-size: var(--font-ui-smaller);
 	color: var(--text-muted);
-	white-space: nowrap;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	overflow-wrap: anywhere;
 }
 
 /* 移动端版本列表的提交信息：单独一行，超出一行省略 */
@@ -791,6 +736,7 @@ body.is-mobile .pickpen-password-field {
 
 /* 右预览 */
 .pickpen-history-pane {
+	overflow-y: auto;
 	flex: 1;
 	min-width: 0;
 	min-height: 0;
@@ -799,6 +745,7 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-history-preview-head {
+	flex: none;
 	display: flex;
 	align-items: center;
 	gap: var(--size-4-2);
@@ -810,19 +757,17 @@ body.is-mobile .pickpen-password-field {
 
 .pickpen-history-preview-body {
 	flex: 1;
-	min-height: 0;
+	min-height: 8em;
 	overflow: auto;
 }
 
 .pickpen-history-restore {
+	flex: none;
+	flex-wrap: wrap;
 	display: flex;
 	align-items: center;
 	gap: var(--size-4-2);
 	margin-bottom: var(--size-4-2);
-}
-
-.pickpen-history-desktop-actions {
-	flex-wrap: wrap;
 }
 
 .pickpen-history-diff-setting {
@@ -838,7 +783,8 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-history-confirm-text {
-	flex: 1;
+	overflow-wrap: anywhere;
+	flex: 1 0 100%;
 	min-width: 0;
 	font-size: var(--font-ui-small);
 	color: var(--text-error);
@@ -916,12 +862,12 @@ body.is-mobile .pickpen-password-field {
 
 /* 同步历史只保留两栏窄列，把宽度让给内容预览 */
 .pickpen-sync-history-modal .pickpen-history-list-pane {
-	width: 180px;
+	width: clamp(190px, 21vw, 240px);
 }
 
 .pickpen-sync-history-changes-pane {
 	flex: none;
-	width: 180px;
+	width: clamp(190px, 21vw, 240px);
 	min-height: 0;
 	display: flex;
 	flex-direction: column;
@@ -972,6 +918,7 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-sync-tree-row {
+	flex: none;
 	display: flex;
 	align-items: center;
 	gap: var(--size-4-1);
@@ -992,23 +939,9 @@ body.is-mobile .pickpen-password-field {
 }
 
 .pickpen-sync-tree-row.is-deleted .pickpen-sync-tree-name {
-	color: var(--text-muted);
-	text-decoration: line-through;
-}
-
-.pickpen-sync-tree-twisty,
-.pickpen-sync-tree-spacer {
-	flex: none;
-	width: 12px;
-	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-	text-align: center;
-}
-
-.pickpen-sync-tree-name {
 	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
+	white-space: normal;
+	overflow-wrap: anywhere;
 }
 
 .pickpen-sync-tree-count,
@@ -1096,10 +1029,10 @@ body.is-mobile .pickpen-password-field {
 
 /* ===== 版本历史移动端：桌面同款列表 / 详情两级页面 ===== */
 
-.pickpen-history-modal.is-mobile {
+.pickpen-history-modal.pickpen-compact {
 	width: 100vw;
 	max-width: none;
-	height: calc(100vh - max(env(safe-area-inset-top), 44px));
+	height: calc(100dvh - max(env(safe-area-inset-top), 44px));
 	max-height: none;
 	margin-top: max(env(safe-area-inset-top), 44px);
 	padding: 0;
@@ -1108,7 +1041,7 @@ body.is-mobile .pickpen-password-field {
 	overflow: hidden;
 }
 
-.pickpen-history-modal.is-mobile .modal-content {
+.pickpen-history-modal.pickpen-compact .modal-content {
 	height: auto;
 	flex: 1;
 	min-height: 0;
@@ -1122,7 +1055,7 @@ body.is-mobile .pickpen-password-field {
 	min-height: 0;
 }
 
-.pickpen-history-modal.is-mobile .pickpen-history-mobile-header {
+.pickpen-history-modal.pickpen-compact .pickpen-history-mobile-header {
 	position: relative;
 	display: block;
 	height: 60px;
@@ -1138,9 +1071,9 @@ body.is-mobile .pickpen-password-field {
 	position: absolute;
 	top: 50%;
 	left: 50%;
-	width: calc(100% - 160px);
+	width: calc(100% - 128px);
 	margin: 0;
-	font-size: 18px;
+	font-size: var(--font-ui-large);
 	font-weight: 600;
 	line-height: 1.2;
 	text-align: center;
@@ -1158,7 +1091,7 @@ body.is-mobile .pickpen-password-field {
 	background: var(--background-primary);
 }
 
-.pickpen-history-list.is-mobile {
+.pickpen-history-list.pickpen-compact {
 	display: flex;
 	flex: 1;
 	min-height: 0;
@@ -1180,105 +1113,86 @@ body.is-mobile .pickpen-password-field {
 .pickpen-history-mobile-actions {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	min-height: 60px;
-	padding: 8px 40px;
+	flex-wrap: wrap;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-4);
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-secondary);
 	flex: none;
 }
 
-.pickpen-history-mobile-diff-setting {
-	gap: 6px;
-	margin-right: 28px;
-	font-size: 16px;
-}
-
-.pickpen-history-mobile-actions > button {
+.pickpen-history-mobile-diff-setting .checkbox-container { flex: none; }
+.pickpen-history-mobile-actions > button,
+.pickpen-history-restore.pickpen-compact > button {
+	width: auto;
 	min-height: 44px;
-	padding: 0 14px;
-	border: 0;
-	border-radius: 22px;
-	background: var(--background-modifier-hover);
-	box-shadow: none;
-	font-size: 16px;
-	white-space: nowrap;
+	flex: 1 0 auto;
 }
 
-.pickpen-history-mobile-diff-setting .checkbox-container {
-	width: 34px;
-	height: 20px;
+.pickpen-history-mobile-main.is-detail { overflow-y: auto; padding-bottom: env(safe-area-inset-bottom); }
+.pickpen-history-mobile-main.is-detail > :is(.pickpen-history-preview-body, .pickpen-sync-tree) {
+	min-height: 8em;
 }
 
-.pickpen-history-mobile-diff-setting .checkbox-container::after {
-	width: 16px;
-	height: 16px;
-	margin: 2px;
-}
-
-.pickpen-history-mobile-diff-setting .checkbox-container.is-enabled::after {
-	transform: translate3d(14px, 0, 0);
-}
-
-.pickpen-history-preview-head.is-mobile {
+.pickpen-history-preview-head.pickpen-compact {
 	margin: 0;
-	padding: 8px 24px 0;
+	padding: 8px 16px 0;
 	font-size: 14px;
 	background: var(--background-primary);
 }
 
-.pickpen-history-preview-head.is-mobile:empty {
+.pickpen-history-preview-head.pickpen-compact:empty {
 	display: none;
 }
 
-.pickpen-history-preview-body.is-mobile {
-	padding: 24px 24px max(28px, env(safe-area-inset-bottom));
+.pickpen-history-preview-body.pickpen-compact {
+	padding: 16px 16px 28px;
 	background: var(--background-primary);
 	font-size: 16px;
 	line-height: 1.45;
 }
 
-.pickpen-history-preview-body.is-mobile > .markdown-preview-sizer {
+.pickpen-history-preview-body.pickpen-compact > .markdown-preview-sizer {
 	min-height: 0;
 	padding: 0;
 	margin: 0;
 }
 
-.pickpen-history-preview-body.is-mobile .markdown-preview-section {
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section {
 	font-size: 16px;
 	line-height: 1.5;
 }
 
-.pickpen-history-preview-body.is-mobile .markdown-preview-section h1 {
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section h1 {
 	font-size: 1.6em;
 }
 
-.pickpen-history-preview-body.is-mobile .markdown-preview-section h2 {
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section h2 {
 	font-size: 1.35em;
 }
 
-.pickpen-history-preview-body.is-mobile .markdown-preview-section h3 {
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section h3 {
 	font-size: 1.15em;
 }
 
-.pickpen-history-preview-body.is-mobile .markdown-preview-section pre,
-.pickpen-history-preview-body.is-mobile .markdown-preview-section code {
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section pre,
+.pickpen-history-preview-body.pickpen-compact .markdown-preview-section code {
 	font-size: 0.9em;
 }
 
-.pickpen-history-preview-body.is-mobile .pickpen-history-diff {
+.pickpen-history-preview-body.pickpen-compact .pickpen-history-diff {
 	font-size: 15px;
 }
 
-.pickpen-history-restore.is-mobile {
+.pickpen-history-restore.pickpen-compact {
 	display: flex;
 	flex-wrap: wrap;
 	margin: 0;
-	padding: 0 24px;
+	padding: 0 16px;
 	background: var(--background-secondary);
 }
 
-.pickpen-history-restore.is-mobile:not(:empty) {
+.pickpen-history-restore.pickpen-compact:not(:empty) {
 	padding-top: 10px;
 	padding-bottom: 10px;
 	border-bottom: 1px solid var(--background-modifier-border);
@@ -1317,102 +1231,43 @@ body.is-mobile .pickpen-password-field {
 	}
 }
 
-@media (max-width: 430px) {
-	.pickpen-history-mobile-actions {
-		gap: 6px;
-		padding-right: 16px;
-		padding-left: 24px;
-	}
-
-	.pickpen-history-mobile-diff-setting {
-		gap: 6px;
-		margin-right: 12px;
-		font-size: 16px;
-	}
-
-	.pickpen-history-mobile-actions > button {
-		min-height: 42px;
-		padding: 0 12px;
-		font-size: 15px;
-	}
-}
-
 /* —— 同步历史移动端：三级下钻复用历史弹窗骨架 —— */
-.pickpen-sync-tree.is-mobile {
+.pickpen-sync-tree.pickpen-compact {
 	flex: 1;
 	min-height: 0;
-	padding: 8px 16px max(20px, env(safe-area-inset-bottom));
+	padding: 8px 16px 20px;
 	overflow-y: auto;
 	font-size: 16px;
 }
 
-.pickpen-sync-tree.is-mobile .pickpen-sync-tree-row {
+.pickpen-sync-tree.pickpen-compact .pickpen-sync-tree-row {
+	padding-block: var(--size-4-1);
 	min-height: 44px;
 	font-size: 16px;
 }
 
-/* 标题左侧的返回图标：仅移动端下钻页显示 */
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-back {
+.pickpen-history-mobile-header button.pickpen-history-nav {
 	position: absolute;
 	top: 50%;
-	left: 8px;
-	z-index: 1;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 40px;
-	height: 40px;
+	left: var(--size-4-2);
+	transform: translateY(-50%);
+	width: 44px;
+	height: 44px;
 	padding: 0;
-	border: 0;
-	border-radius: 20px;
 	background: transparent;
 	box-shadow: none;
-	color: var(--text-normal);
-	transform: translateY(-50%);
-	cursor: pointer;
 }
 
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-back:hover {
+.pickpen-history-mobile-header button.pickpen-history-nav:hover {
 	background: var(--background-modifier-hover);
 }
 
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-back svg {
-	width: 22px;
-	height: 22px;
+.pickpen-sync-history-modal.pickpen-compact .pickpen-sync-history-summary {
+	flex-wrap: wrap;
+	overflow-wrap: anywhere;
 }
 
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-back.is-hidden {
-	display: none;
-}
-
-.pickpen-sync-history-modal.is-mobile .pickpen-history-mobile-actions {
-	padding: 8px 16px;
-}
-
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-summary {
-	flex: 1;
-}
-
-.pickpen-sync-history-summary > span {
-	white-space: nowrap;
-}
-
-.pickpen-sync-history-modal.is-mobile .pickpen-sync-history-summary > span:first-child {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-/* 「恢复所有文件」收纳在摘要行右侧：矮按钮，不与 44px 主操作抢空间 */
-.pickpen-sync-history-modal.is-mobile .pickpen-history-mobile-actions .pickpen-sync-history-restore-all {
-	flex: none;
-	min-height: 36px;
-	padding: 0 12px;
-	border-radius: 18px;
-	font-size: 13px;
-}
-
-.pickpen-sync-history-modal.is-mobile .pickpen-history-restore.is-mobile {
+.pickpen-sync-history-modal.pickpen-compact .pickpen-history-restore.pickpen-compact {
 	padding: 8px 24px;
 	background: var(--background-primary);
 }

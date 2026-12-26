@@ -229,7 +229,7 @@ class PrivateInkSettingsView {
 				this.renderAccount(containerEl, settings);
 				break;
 			case "about":
-				renderAbout(containerEl);
+				renderAbout(containerEl.createDiv({ cls: "pickpen-settings-section" }));
 				break;
 			case "sync":
 				this.renderSync(containerEl, settings);
@@ -294,7 +294,10 @@ class PrivateInkSettingsView {
 			new Setting(accountSectionEl).setName("服务器地址")
 				.setDesc("仅填写自己的 HTTPS 地址。切换服务器后须重新加载插件并选择仓库。")
 				.addText((text) => {
-					text.inputEl.type = "url";
+					// 保留宿主文本框样式，同时在手机上使用网址键盘。
+					text.inputEl.inputMode = "url";
+					text.inputEl.setAttribute("aria-label", "服务器地址");
+					text.inputEl.spellcheck = false;
 					text.inputEl.autocapitalize = "off";
 					text.setPlaceholder("输入 HTTPS 地址").setValue(address).onChange((v) => { address = v; });
 				});
@@ -304,6 +307,7 @@ class PrivateInkSettingsView {
 				.addText((text) => {
 					secret = text.inputEl;
 					secret.type = "password";
+					secret.setAttribute("aria-label", "配对密钥");
 					secret.autocomplete = "off";
 				});
 			new Setting(accountSectionEl).setName("连接服务器").addButton((btn) =>
@@ -542,7 +546,7 @@ class PrivateInkSettingsView {
 
 		new Setting(diagnosticsSectionEl)
 			.setName("远端地址")
-			.addText((text) => text.setValue(this.plugin.server).setDisabled(true));
+			.setDesc(this.plugin.server || "未配置");
 
 		// 设备 ID + 插件版本合并为一行（诊断用，等宽展示）
 		const diagSetting = new Setting(diagnosticsSectionEl).setName("诊断信息");

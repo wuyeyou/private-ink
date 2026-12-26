@@ -2,7 +2,7 @@
 // 仓库按 vault_id 定位（spec §11），绑定后持久化 vault_id、名字仅展示。
 // 换绑其他仓库需先解绑；重命名仅改远端元数据（Blob 按 hash 寻址，内容存储不动），管理操作期间暂停本机同步。
 
-import { App, ButtonComponent, Modal, Notice, Platform, TextComponent, ToggleComponent } from "obsidian";
+import { App, ButtonComponent, Menu, Modal, Notice, TextComponent, ToggleComponent } from "obsidian";
 
 import { requestPassword } from "./crypto/password-modal";
 import { showVaultPassword } from "./crypto/password-view-modal";
@@ -174,7 +174,6 @@ class VaultManagerModal extends Modal {
 		this.plugin = plugin;
 		this.onChange = onChange;
 		this.modalEl.classList.add("pickpen-vault-manager-modal"); // 弹窗加宽（styles.css）
-		if (Platform.isMobile) this.modalEl.classList.add("is-mobile"); // 窄屏降级：缩小按钮与字号（styles.css）
 	}
 
 	async onOpen(): Promise<void> {
@@ -184,7 +183,7 @@ class VaultManagerModal extends Modal {
 		const header = contentEl.createDiv({ cls: "pickpen-vault-header" });
 		header.createEl("h3", { text: "仓库管理" });
 		new ButtonComponent(header)
-			.setButtonText("刷新列表")
+			.setIcon("refresh-cw").setTooltip("刷新列表")
 			.onClick(() => void this.refresh());
 		this.descEl = contentEl.createDiv({ cls: "setting-item-description pickpen-vault-desc" });
 		this.actionsEl = contentEl.createDiv();
@@ -264,14 +263,18 @@ class VaultManagerModal extends Modal {
 		let newName = "";
 		const canCreateEncrypted = defaultCreateEncryption(this.serverE2eeVersion);
 		let encrypt = canCreateEncrypted;
-		const createCard = this.actionsEl.createDiv({ cls: "pickpen-vault-card pickpen-vault-create" });
+		const form = this.actionsEl.createEl("details", { cls: "pickpen-vault-form" });
+		form.createEl("summary", { text: "新建仓库" });
+		form.open = this.vaults.length === 0 && canCreateEncrypted;
+		const createCard = form.createDiv({ cls: "pickpen-vault-card pickpen-vault-create" });
 		new TextComponent(createCard)
-			.setPlaceholder(this.plugin.app.vault.getName())
-			.onChange((value) => (newName = value.trim()));
+			.setPlaceholder(`仓库名称，如 ${this.plugin.app.vault.getName()}`)
+			.onChange((value) => (newName = value.trim()))
+			.inputEl.setAttribute("aria-label", "仓库名称");
 		// 端到端加密开关：新版插件新建加密仓库即「内容+文件名/目录」加密，不再提供只加密内容的选项。
 		// 默认开启（服务端支持 v2 时）；旧服务端不支持路径加密，此时禁用并保持关闭（避免建出只有内容加密的仓库）。
 		const encryptRow = createCard.createDiv({ cls: "pickpen-vault-encrypt" });
-		new ToggleComponent(encryptRow)
+		const toggle = new ToggleComponent(encryptRow)
 			.setDisabled(!canCreateEncrypted)
 			.setValue(encrypt)
 			.setTooltip(
@@ -280,6 +283,7 @@ class VaultManagerModal extends Modal {
 					: "服务端暂不支持文件名加密，请稍后更新服务端后重试",
 			)
 			.onChange((value) => (encrypt = value));
+		toggle.toggleEl.setAttribute("aria-label", "端到端加密");
 		encryptRow.createDiv({ cls: "pickpen-vault-encrypt-label", text: "端到端加密（含文件名与目录）" });
 		if (!canCreateEncrypted) {
 			encryptRow.createDiv({ cls: "pickpen-vault-encrypt-hint", text: "服务端版本过低，暂不可用" });
@@ -450,10 +454,10 @@ class VaultManagerModal extends Modal {
 		const isBound = this.plugin.settings.vaultId === v.vaultId;
 		const isEmpty = v.revision === "0";
 		const card = this.listEl.createDiv({ cls: `pickpen-vault-card${isBound ? " is-current" : ""}` });
-		// 头部行：名称（粗体、超长省略）+ revision 紧随其后（两者都是仓库自身信息），徽标组靠右
+		// 头部行：名称独占一行，版本与状态按可用宽度换行
 		const head = card.createDiv({ cls: "pickpen-vault-card-head" });
 		head.createDiv({ cls: "pickpen-vault-card-name", text: v.name });
-		head.createDiv({ cls: "pickpen-vault-meta", text: `revision ${v.revision}` });
+		head.createDiv({ cls: "pickpen-vault-meta", text: `版本 ${v.revision}` });
 		const badges = head.createDiv({ cls: "pickpen-vault-badges" });
 		if (isBound) badges.createDiv({ cls: "pickpen-vault-badge is-bound", text: "当前绑定" });
 		if (isEmpty) badges.createDiv({ cls: "pickpen-vault-badge is-empty", text: "空仓库" });
@@ -462,6 +466,8 @@ class VaultManagerModal extends Modal {
 				cls: "pickpen-vault-badge is-encrypted",
 				text: v.pathEncryptionVersion === 1 ? "内容+文件名已加密" : "仅内容加密",
 			});
+		} else {
+			badges.createDiv({ cls: "pickpen-vault-badge is-empty", text: "未加密" });
 		}
 		// 底部行：操作按钮组
 		const foot = card.createDiv({ cls: "pickpen-vault-card-foot" });
@@ -472,49 +478,40 @@ class VaultManagerModal extends Modal {
 				.setCta()
 				.onClick(() => void this.bind(v));
 		}
-		if (v.encrypted) {
-			// 只有当前绑定仓库的密钥在本机；且未解锁时不展示密码（重新解锁后才恢复）
-			const password = vaultKeys.getVaultPassword();
-			if (isBound && !vaultKeys.isLocked() && password) {
-				new ButtonComponent(actions)
-					.setButtonText("查看密码")
-					.onClick(() => showVaultPassword(this.plugin.app, password));
-			}
-			new ButtonComponent(actions)
-				.setButtonText("修改密码")
-				.onClick(() => void this.startChangePassword(v));
-			if (v.pathEncryptionVersion !== 1) {
-				const pathButton = new ButtonComponent(actions).setButtonText("启用文件名加密");
-				if (isBound && this.serverE2eeVersion >= 2) {
-					pathButton.onClick(() => void this.startEnablePathEncryption(v));
-				} else {
-					pathButton
-						.setDisabled(true)
-						.setTooltip(
-							!isBound
-								? "只有当前绑定仓库可以升级文件名加密"
-								: "服务端暂不支持文件名加密，请稍后重试",
-						);
+		const more = new ButtonComponent(actions).setButtonText("更多操作");
+		more.onClick(() => {
+			const menu = new Menu();
+			if (v.encrypted) {
+				if (isBound && !vaultKeys.isLocked() && vaultKeys.getVaultPassword()) {
+					menu.addItem((item) => item.setTitle("查看密码").setIcon("eye").onClick(() => {
+						if (this.plugin.settings.vaultId !== v.vaultId || vaultKeys.isLocked()) return;
+						const password = vaultKeys.getVaultPassword();
+						if (password) showVaultPassword(this.plugin.app, password);
+					}));
 				}
-			}
-		} else {
-			const encryptButton = new ButtonComponent(actions).setButtonText("启用加密");
-			if (isBound) {
-				encryptButton.onClick(() => void this.startEnableEncryption(v));
+				menu.addItem((item) => item.setTitle("修改密码").setIcon("key")
+					.onClick(() => void this.startChangePassword(v)));
+				if (v.pathEncryptionVersion !== 1) {
+					const reason = !isBound ? "需先绑定" : this.serverE2eeVersion >= 2 ? "" : "服务端暂不支持";
+					menu.addItem((item) => item.setTitle(reason ? `启用文件名加密（${reason}）` : "启用文件名加密")
+						.setDisabled(!!reason).onClick(() => {
+							if (!reason) void this.startEnablePathEncryption(v);
+						}));
+				}
 			} else {
-				encryptButton.setDisabled(true).setTooltip("只有当前绑定仓库可以转换为端到端加密");
+				menu.addItem((item) => item.setTitle(isBound ? "启用加密" : "启用加密（需先绑定）")
+					.setDisabled(!isBound).onClick(() => {
+						if (isBound) void this.startEnableEncryption(v);
+					}));
 			}
-		}
-		new ButtonComponent(actions).setButtonText("重命名").onClick(() => this.startRename(v, card));
-		const deleteButton = new ButtonComponent(actions)
-			.setButtonText("删除")
-			.setDestructive();
-		if (isBound) {
-			deleteButton.setDisabled(true).setTooltip("当前绑定仓库不可删除");
-			new ButtonComponent(actions).setButtonText("解绑").onClick(() => this.startUnbind(v));
-		} else {
-			deleteButton.onClick(() => this.startDelete(v, card));
-		}
+			menu.addItem((item) => item.setTitle("重命名").setIcon("pencil").onClick(() => this.startRename(v, card)));
+			menu.addSeparator();
+			if (isBound) menu.addItem((item) => item.setTitle("解绑").setIcon("unlink").onClick(() => this.startUnbind(v)));
+			menu.addItem((item) => item.setTitle(isBound ? "删除（需先解绑）" : "删除").setIcon("trash")
+				.setWarning(true).setDisabled(isBound).onClick(() => this.startDelete(v, card)));
+			const rect = more.buttonEl.getBoundingClientRect();
+			menu.showAtPosition({ x: rect.left, y: rect.bottom }, more.buttonEl.doc);
+		});
 	}
 
 	// startUnbind 手动解绑当前仓库：只清本机绑定与密钥，远端数据不动
@@ -606,6 +603,7 @@ class VaultManagerModal extends Modal {
 			.setValue(v.name)
 			.setPlaceholder("新名称（≤128 字符、不含 / 与 \\）")
 			.onChange((value) => (newName = value.trim()));
+		text.inputEl.setAttribute("aria-label", "仓库名称");
 		text.inputEl.select(); // 聚焦并全选旧名，便于直接覆盖输入
 		new ButtonComponent(edit)
 			.setButtonText("确认")
@@ -648,11 +646,10 @@ class VaultManagerModal extends Modal {
 		}
 		card.empty();
 		const edit = card.createDiv({ cls: "pickpen-vault-edit" });
-		edit.createDiv({ cls: "pickpen-vault-confirm-text", text: "确认删除？远端数据不可恢复！" });
+		edit.createDiv({ cls: "pickpen-vault-confirm-text", text: `确认删除「${v.name}」？远端数据不可恢复！` });
 		new ButtonComponent(edit)
 			.setButtonText("确认删除")
 			.setDestructive()
-			.setCta()
 			.onClick(() => void this.doDelete(v));
 		new ButtonComponent(edit).setButtonText("取消").onClick(() => void this.refresh());
 	}
@@ -702,6 +699,7 @@ class ConfirmActionModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass("pickpen-form-modal");
 		const { contentEl } = this;
 		contentEl.createEl("h2", { text: this.titleText });
 		const body = contentEl.createEl("p", { cls: "pickpen-confirm-body" });

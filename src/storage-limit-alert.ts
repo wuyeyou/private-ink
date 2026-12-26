@@ -22,6 +22,7 @@ export class StorageLimitModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass("pickpen-form-modal");
 		this.setTitle("Private Ink 云端存储已满");
 		this.contentEl.createDiv({
 			cls: "pickpen-storage-limit-message",

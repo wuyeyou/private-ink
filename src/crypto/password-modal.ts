@@ -44,6 +44,7 @@ class PasswordModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.modalEl.addClass("pickpen-form-modal");
 		this.titleEl.setText(this.options.title);
 		// 长度要求并进这段描述，而不是挂成某一行的 desc：两行的 .setting-item-info 宽度必须一致，
 		// 否则 .setting-item-control 分到的宽度不同，两个输入框就会一宽一窄
@@ -101,15 +102,19 @@ class PasswordModal extends Modal {
 		inputEl.autocomplete = "off";
 		inputEl.addClass("pickpen-password-input");
 		text.onChange(onChange);
+		inputEl.setAttribute("aria-label", name);
+		const next = options?.focus && this.options.confirm;
+		inputEl.enterKeyHint = next ? "next" : "done";
 		inputEl.addEventListener("keydown", (evt) => {
-			if (evt.key === "Enter") void this.submit();
+			if (evt.isComposing || evt.defaultPrevented || evt.key !== "Enter") return;
+			evt.preventDefault();
+			if (next) {
+				this.contentEl.querySelectorAll<HTMLInputElement>(".pickpen-password-input")[1]?.focus();
+				return;
+			}
+			if (Platform.isMobile) inputEl.blur();
+			void this.submit();
 		});
-		// 绕过 addText 会丢掉它移动端的「回车收键盘」，这里补回，保持行为一致
-		if (Platform.isMobile) {
-			inputEl.addEventListener("keydown", (evt) => {
-				if (!evt.isComposing && !evt.defaultPrevented && evt.key === "Enter") inputEl.blur();
-			});
-		}
 
 		let visible = false;
 		// clickable-icon 是 Obsidian 图标按钮的约定类：button:not(.clickable-icon) 的填充底色与内阴影不会落到它身上

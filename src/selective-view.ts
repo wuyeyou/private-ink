@@ -1,7 +1,7 @@
 // 需要排除的文件夹 [管理]（specs/sync/spec.md 需求 1）：列表 + 添加选择器 + 行内删除。
 // 排除按整棵子树生效（目录自身与其下所有路径都不再参与同步），与同步范围的过滤口径一致。
 
-import { App, ButtonComponent, Modal, Notice, Platform, TFolder } from "obsidian";
+import { App, ButtonComponent, Modal, Notice, TFolder } from "obsidian";
 
 import type PrivateInkPlugin from "./index";
 import { normalize } from "./excludes";
@@ -22,7 +22,6 @@ class FolderExclusionModal extends Modal {
 		this.plugin = plugin;
 		this.onChange = onChange;
 		this.modalEl.classList.add("pickpen-exclude-modal");
-		if (Platform.isMobile) this.modalEl.classList.add("is-mobile");
 	}
 
 	onOpen(): void {

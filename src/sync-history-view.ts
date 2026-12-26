@@ -2,6 +2,7 @@
 // 数据来源为服务端同步历史；内容读取先走历史通道，失败后回退当前 Head 的 active 通道。
 // 桌面三栏，移动端三级下钻（记录 → 变更树 → 内容）。
 
+import { enableRowKeyboard, historyNavigation, useCompactHistory } from "./history-navigation";
 import {
 	App,
 	ButtonComponent,
@@ -10,8 +11,6 @@ import {
 	MarkdownView,
 	Modal,
 	Notice,
-	Platform,
-	setIcon,
 	ToggleComponent,
 } from "obsidian";
 
@@ -75,6 +74,9 @@ class SyncHistoryModal extends Modal {
 	private records: SyncHistoryRecord[] = [];
 	private pageToken = "";
 	private hasMore = false;
+	private readonly compact = useCompactHistory(this);
+	private navigate!: ReturnType<typeof historyNavigation>;
+	private listScroll = 0;
 	private loading = false;
 
 	private selectedRecord: SyncHistoryRecord | null = null;
@@ -111,14 +113,13 @@ class SyncHistoryModal extends Modal {
 	private restoreButton: ButtonComponent | null = null;
 	private restoreAllButton: ButtonComponent | null = null;
 	private mobileMainEl: HTMLElement | null = null;
-	private mobileBackEl: HTMLElement | null = null;
+	private treeScroll = 0;
 	private screen: MobileScreen = "history";
 
 	constructor(app: App, plugin: PrivateInkPlugin) {
 		super(app);
 		this.plugin = plugin;
 		this.modalEl.classList.add("pickpen-history-modal", "pickpen-sync-history-modal");
-		if (Platform.isMobile) this.modalEl.classList.add("is-mobile");
 	}
 
 	async onOpen(): Promise<void> {
@@ -135,7 +136,7 @@ class SyncHistoryModal extends Modal {
 			}
 		}
 		this.contentEl.empty();
-		if (Platform.isMobile) {
+		if (this.compact) {
 			this.renderMobileShell();
 		} else {
 			this.renderDesktopShell();
@@ -153,7 +154,6 @@ class SyncHistoryModal extends Modal {
 		this.changes = [];
 		this.selectedRecord = null;
 		this.selectedChange = null;
-		this.mobileBackEl = null;
 		this.contentEl.empty();
 	}
 
@@ -191,43 +191,36 @@ class SyncHistoryModal extends Modal {
 			cls: "pickpen-history-preview-body markdown-preview-view",
 		});
 		this.treeEl.createDiv({ cls: "pickpen-vault-message", text: "选择左侧同步记录查看变更" });
-		this.previewHeadEl.createDiv({ cls: "pickpen-vault-message", text: "选择右侧变更文件查看内容" });
+		this.previewHeadEl.createDiv({ cls: "pickpen-vault-message", text: "选择变更文件查看内容" });
 	}
 
 	// ===== 移动端布局（三级下钻） =====
 
 	private renderMobileShell(): void {
 		this.setTitle("同步历史");
-		const header = this.titleEl.parentElement;
-		header?.addClass("pickpen-history-mobile-header");
-		if (header) this.mountMobileBackButton(header);
+		this.navigate = historyNavigation(this, () => this.mobileBack(), () => void this.loadHistories(true));
 		this.contentEl.addClass("pickpen-history-mobile-content");
 		this.mobileMainEl = this.contentEl.createDiv({ cls: "pickpen-history-mobile-main" });
 		this.renderMobileHistoryScreen();
 	}
 
-	// mountMobileBackButton 标题左侧的返回图标：列表页隐藏，变更树/内容页显示
-	private mountMobileBackButton(header: HTMLElement): void {
-		const back = header.createEl("button", {
-			cls: "pickpen-sync-history-back",
-			attr: { "aria-label": "返回" },
-		});
-		header.insertBefore(back, this.titleEl);
-		setIcon(back, "chevron-left");
-		back.addEventListener("click", () => this.mobileBack());
-		this.mobileBackEl = back;
-		this.updateMobileBackButton();
-	}
-
-	// mobileBack 移动端返回：内容 → 变更树 → 同步记录
 	private mobileBack(): void {
 		if (this.restoring) return;
-		if (this.screen === "content") this.renderMobileChangesScreen();
-		else if (this.screen === "changes") this.renderMobileHistoryScreen();
-	}
-
-	private updateMobileBackButton(): void {
-		this.mobileBackEl?.classList.toggle("is-hidden", this.screen === "history");
+		if (this.screen === "content") {
+			this.selectionGeneration++;
+			this.renderGeneration++;
+			this.disposeMarkdown();
+			this.selectedChange = null;
+			this.resetPreviewState();
+			this.renderMobileChangesScreen();
+			if (this.treeEl) this.treeEl.scrollTop = this.treeScroll;
+		} else if (this.screen === "changes") {
+			// 离开变更树后可以立即选另一条记录，旧请求不得改写新树或加载状态。
+			this.changesGeneration++;
+			this.changesLoading = false;
+			this.renderMobileHistoryScreen();
+			if (this.listEl) this.listEl.scrollTop = this.listScroll;
+		}
 	}
 
 	// renderChangesActionsRow 桌面端第二栏顶部操作：恢复本次同步的全部文件
@@ -246,8 +239,8 @@ class SyncHistoryModal extends Modal {
 		this.screen = "history";
 		this.mobileMainEl.empty();
 		this.mobileMainEl.removeClass("is-detail");
-		this.updateMobileBackButton();
-		this.listEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-list is-mobile" });
+		this.navigate(false);
+		this.listEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-list pickpen-compact" });
 		this.renderHistoryList();
 	}
 
@@ -256,7 +249,7 @@ class SyncHistoryModal extends Modal {
 		this.screen = "changes";
 		this.mobileMainEl.empty();
 		this.mobileMainEl.addClass("is-detail");
-		this.updateMobileBackButton();
+		this.navigate(true);
 		const actions = this.mobileMainEl.createDiv({ cls: "pickpen-history-mobile-actions" });
 		if (this.selectedRecord) {
 			const head = actions.createDiv({ cls: "pickpen-sync-history-summary" });
@@ -271,7 +264,7 @@ class SyncHistoryModal extends Modal {
 			.onClick(() => void this.requestRestoreAll());
 		this.restoreAllButton.buttonEl.addClass("pickpen-sync-history-restore-all");
 		this.updateRestoreAllButton();
-		this.treeEl = this.mobileMainEl.createDiv({ cls: "pickpen-sync-tree is-mobile" });
+		this.treeEl = this.mobileMainEl.createDiv({ cls: "pickpen-sync-tree pickpen-compact" });
 		this.renderTree();
 	}
 
@@ -280,13 +273,13 @@ class SyncHistoryModal extends Modal {
 		this.screen = "content";
 		this.mobileMainEl.empty();
 		this.mobileMainEl.addClass("is-detail");
-		this.updateMobileBackButton();
-		this.actionsEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-restore is-mobile" });
+		this.navigate(true);
+		this.actionsEl = this.mobileMainEl.createDiv({ cls: "pickpen-history-restore pickpen-compact" });
 		this.previewHeadEl = this.mobileMainEl.createDiv({
-			cls: "pickpen-history-preview-head is-mobile",
+			cls: "pickpen-history-preview-head pickpen-compact",
 		});
 		this.previewBodyEl = this.mobileMainEl.createDiv({
-			cls: "pickpen-history-preview-body is-mobile markdown-preview-view",
+			cls: "pickpen-history-preview-body pickpen-compact markdown-preview-view",
 		});
 		this.renderPreviewHead(change);
 		this.renderActions(change);
@@ -349,7 +342,7 @@ class SyncHistoryModal extends Modal {
 		for (const record of this.records) {
 			const selected = record === this.selectedRecord;
 			const item = this.listEl.createDiv({
-				cls: `pickpen-history-item${Platform.isMobile ? " pickpen-history-mobile-item" : ""}${
+				cls: `pickpen-history-item${this.compact ? " pickpen-history-mobile-item" : ""}${
 					selected ? " is-selected" : ""
 				}`,
 			});
@@ -360,6 +353,7 @@ class SyncHistoryModal extends Modal {
 			if (record.message) {
 				item.createDiv({ cls: "pickpen-sync-history-message", text: record.message });
 			}
+			enableRowKeyboard(item);
 			item.addEventListener("click", () => void this.selectRecord(record));
 		}
 		if (this.hasMore) {
@@ -380,6 +374,7 @@ class SyncHistoryModal extends Modal {
 
 	private async selectRecord(record: SyncHistoryRecord): Promise<void> {
 		if (this.changesLoading || this.restoring) return;
+		this.listScroll = this.listEl?.scrollTop ?? 0;
 		this.selectedRecord = record;
 		this.changes = [];
 		this.changesPageToken = "";
@@ -389,7 +384,7 @@ class SyncHistoryModal extends Modal {
 		this.changesGeneration++;
 		this.resetPreview();
 		this.renderHistoryList();
-		if (Platform.isMobile) {
+		if (this.compact) {
 			this.renderMobileChangesScreen();
 		} else {
 			if (this.treeEl) this.renderLoading(this.treeEl, "正在加载变更文件…");
@@ -423,7 +418,7 @@ class SyncHistoryModal extends Modal {
 			this.rebuildTree(first);
 			this.renderTree();
 		} catch (err) {
-			if (this.closed || !this.treeEl) return;
+			if (this.closed || !this.treeEl || generation !== this.changesGeneration) return;
 			this.treeEl.empty();
 			if (isUnauthenticated(err)) {
 				this.treeEl.createDiv({ cls: "pickpen-vault-message is-error", text: "登录已失效，请重新登录" });
@@ -437,8 +432,10 @@ class SyncHistoryModal extends Modal {
 			});
 			new ButtonComponent(error).setButtonText("重试").onClick(() => void this.loadChanges(first));
 		} finally {
-			this.changesLoading = false;
-			if (generation === this.changesGeneration) this.updateRestoreAllButton();
+			if (generation === this.changesGeneration) {
+				this.changesLoading = false;
+				this.updateRestoreAllButton();
+			}
 		}
 	}
 
@@ -501,8 +498,9 @@ class SyncHistoryModal extends Modal {
 				node.change?.action === SyncChangeAction.DELETE ? " is-deleted" : ""
 			}`,
 		});
-		row.style.paddingLeft = `${6 + depth * 14}px`;
+		row.style.paddingLeft = `${6 + Math.min(depth, 5) * 14}px`;
 		if (node.isDir) {
+			row.setAttribute("aria-expanded", String(!collapsed));
 			row.createSpan({ cls: "pickpen-sync-tree-twisty", text: collapsed ? "▸" : "▾" });
 		} else {
 			row.createSpan({ cls: "pickpen-sync-tree-spacer" });
@@ -513,8 +511,10 @@ class SyncHistoryModal extends Modal {
 			row.createSpan({ cls: `pickpen-change-badge ${label.cls}`, text: label.text });
 			if (!node.isDir) row.createSpan({ cls: "pickpen-sync-tree-size", text: formatHistorySize(node.change.size) });
 		} else if (node.isDir) {
+			row.setAttribute("aria-expanded", String(!collapsed));
 			row.createSpan({ cls: "pickpen-sync-tree-count", text: `${node.children.length}` });
 		}
+		enableRowKeyboard(row);
 		row.addEventListener("click", () => {
 			if (node.isDir) {
 				if (collapsed) this.collapsedPaths.delete(node.path);
@@ -537,9 +537,10 @@ class SyncHistoryModal extends Modal {
 		const generation = this.selectionGeneration;
 		this.disposeMarkdown();
 		this.resetPreviewState();
+		this.treeScroll = this.treeEl?.scrollTop ?? 0;
 		this.selectedChange = change;
 		this.renderTree();
-		if (Platform.isMobile) {
+		if (this.compact) {
 			this.renderMobileContentScreen(change);
 		} else {
 			if (this.previewHeadEl) this.renderPreviewHead(change);
@@ -630,7 +631,7 @@ class SyncHistoryModal extends Modal {
 		this.disposeMarkdown();
 		if (this.previewHeadEl) {
 			this.previewHeadEl.empty();
-			this.previewHeadEl.createDiv({ cls: "pickpen-vault-message", text: "选择右侧变更文件查看内容" });
+			this.previewHeadEl.createDiv({ cls: "pickpen-vault-message", text: "选择变更文件查看内容" });
 		}
 		if (this.actionsEl) this.actionsEl.empty();
 		if (this.previewBodyEl) this.previewBodyEl.empty();
@@ -696,7 +697,7 @@ class SyncHistoryModal extends Modal {
 			return;
 		}
 		if (this.currentMissing && this.previewHeadEl) {
-			this.previewHeadEl.createSpan({ text: "当前文件已删除，变更内容相对空文件显示为新增" });
+			this.previewHeadEl.createSpan({ text: "当前文件已删除，历史内容以删除行显示" });
 		}
 		renderDiff(this.previewBodyEl, diffTexts(this.selectedText, this.currentText));
 	}
@@ -976,6 +977,7 @@ function confirmRestoreAction(app: App, title: string, message: string): Promise
 			resolve(ok);
 		};
 		const modal = new Modal(app);
+		modal.modalEl.addClass("pickpen-form-modal");
 		modal.onOpen = () => {
 			modal.titleEl.setText(title);
 			modal.contentEl.createEl("p", { text: message, cls: "pickpen-vault-message" });
@@ -987,7 +989,6 @@ function confirmRestoreAction(app: App, title: string, message: string): Promise
 			new ButtonComponent(actions)
 				.setButtonText("恢复")
 				.setDestructive()
-				.setCta()
 				.onClick(() => {
 					finish(true);
 					modal.close();

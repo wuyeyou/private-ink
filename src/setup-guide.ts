@@ -3,7 +3,7 @@
 // ② 每次打开 Obsidian 的启动提醒（配置未完成时延迟弹出，见 index.ts scheduleStartupSetupReminder）。
 // 两者共用同一个弹窗类与阶段判定，且都不落持久化标记：是否打扰由当前配置状态决定。
 
-import { App, Modal, Setting } from "obsidian";
+import { App, ButtonComponent, Modal } from "obsidian";
 
 import type { PluginSettings } from "./types";
 
@@ -41,7 +41,7 @@ export class SetupGuideModal extends Modal {
 		if (login) {
 			contentEl.createDiv({
 				cls: "pickpen-setup-guide-message",
-				text: "Private Ink 会把笔记同步到你的私人服务器。多台设备使用相同的配对密钥，仓库密码仅用于本地加解密。",
+				text: "笔记会同步到你的私人服务器。各设备共用配对密钥，仓库密码只用于本地加解密。",
 			});
 			const steps = contentEl.createEl("ol", { cls: "pickpen-setup-guide-steps" });
 			steps.createEl("li", { text: "输入服务器地址、设备名称和配对密钥" });
@@ -54,15 +54,12 @@ export class SetupGuideModal extends Modal {
 			});
 		}
 
-		new Setting(contentEl)
-			.setName("下一步")
-			.addButton((button) => button.setButtonText("稍后").onClick(() => this.close()))
-			.addButton((button) =>
-				button
-					.setButtonText(login ? "去配对" : "选择仓库")
-					.setCta()
-					.onClick(() => this.callbacks.onPrimary()),
-			);
+		const actions = contentEl.createDiv({ cls: "pickpen-setup-actions" });
+		new ButtonComponent(actions).setButtonText("稍后").onClick(() => this.close());
+		new ButtonComponent(actions)
+			.setButtonText(login ? "去配对" : "选择仓库")
+			.setCta()
+			.onClick(() => this.callbacks.onPrimary());
 	}
 
 	onClose(): void {

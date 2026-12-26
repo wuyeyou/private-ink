@@ -5,7 +5,8 @@
 // 只有预览与恢复会要求先解锁。路径加密（v2）仓库例外：路径本身是密文，列表也需要先解锁。
 // 列表/预览沿用版本历史弹窗的样式类与「桌面双栏 / 移动端两级页」结构（结构一致，不再写一套视觉规则）。
 
-import { App, ButtonComponent, Component, MarkdownRenderer, Modal, Notice, Platform } from "obsidian";
+import { enableRowKeyboard, historyNavigation, useCompactHistory } from "./history-navigation";
+import { App, ButtonComponent, Component, MarkdownRenderer, Modal, Notice } from "obsidian";
 
 import { openForLocal, vaultKeys } from "./crypto/vault-key-store";
 import { debugLog } from "./debug-log";
@@ -70,6 +71,9 @@ class DeletedFilesModal extends Modal {
 	private undecodable = new Set<DeletedFile>();
 	private pageToken = "";
 	private hasMore = false;
+	private readonly compact = useCompactHistory(this);
+	private navigate!: ReturnType<typeof historyNavigation>;
+	private listScroll = 0;
 	private loading = false;
 	private closed = false;
 	private selected: DeletedFile | null = null;
@@ -93,7 +97,6 @@ class DeletedFilesModal extends Modal {
 		super(app);
 		this.plugin = plugin;
 		this.modalEl.classList.add("pickpen-history-modal", "pickpen-deleted-modal");
-		if (Platform.isMobile) this.modalEl.classList.add("is-mobile");
 	}
 
 	async onOpen(): Promise<void> {
@@ -111,9 +114,19 @@ class DeletedFilesModal extends Modal {
 		}
 		const { contentEl } = this;
 		contentEl.empty();
-		if (Platform.isMobile) {
+		if (this.compact) {
 			contentEl.addClass("pickpen-history-mobile-content");
 			this.setTitle("已删除的文件");
+			this.navigate = historyNavigation(this, () => {
+				if (this.restoring) return;
+				this.selectionGeneration++;
+				this.disposeMarkdown();
+				this.selected = null;
+				this.selectedContent = null;
+				this.selectedText = null;
+				this.mountMobileList();
+				this.listEl.scrollTop = this.listScroll;
+			}, () => void this.loadFiles(true));
 			this.mainEl = contentEl.createDiv({ cls: "pickpen-history-mobile-main" });
 			this.mountMobileList();
 		} else {
@@ -150,9 +163,10 @@ class DeletedFilesModal extends Modal {
 
 	/** 移动端列表页（返回时重建） */
 	private mountMobileList(): void {
+		this.navigate(false);
 		this.detailOpen = false;
 		this.mainEl.empty();
-		this.listEl = this.mainEl.createDiv({ cls: "pickpen-history-list is-mobile" });
+		this.listEl = this.mainEl.createDiv({ cls: "pickpen-history-list pickpen-compact" });
 		if (this.files.length > 0) this.renderList();
 		else if (this.loading) this.renderLoading(this.listEl, "正在加载已删除的文件…");
 	}
@@ -162,13 +176,12 @@ class DeletedFilesModal extends Modal {
 		this.detailOpen = true;
 		this.mainEl.empty();
 		this.listEl = createDiv(); // 游离：renderList 的绘制目标不在 DOM 中
-		const actions = this.mainEl.createDiv({ cls: "pickpen-history-mobile-actions" });
-		new ButtonComponent(actions).setButtonText("返回列表").onClick(() => this.mountMobileList());
-		this.actionRowEl = this.mainEl.createDiv({ cls: "pickpen-history-restore is-mobile" });
+		this.navigate(true);
+		this.actionRowEl = this.mainEl.createDiv({ cls: "pickpen-history-restore pickpen-compact" });
 		this.renderMobileActions();
-		this.previewHeadEl = this.mainEl.createDiv({ cls: "pickpen-history-preview-head is-mobile" });
+		this.previewHeadEl = this.mainEl.createDiv({ cls: "pickpen-history-preview-head pickpen-compact" });
 		this.previewBodyEl = this.mainEl.createDiv({
-			cls: "pickpen-history-preview-body is-mobile markdown-preview-view",
+			cls: "pickpen-history-preview-body pickpen-compact markdown-preview-view",
 		});
 	}
 
@@ -198,11 +211,11 @@ class DeletedFilesModal extends Modal {
 			this.selectedContent = null;
 			this.selectedText = null;
 			this.disposeMarkdown();
-			if (Platform.isMobile && this.detailOpen) this.mountMobileList();
+			if (this.compact && this.detailOpen) this.mountMobileList();
 		}
 		if (first || this.listEl === undefined) this.renderLoading(this.listEl, "正在加载已删除的文件…");
 		try {
-			const resp = await this.plugin.remote.listDeletedFiles(PAGE_SIZE, this.pageToken);
+			const resp = await this.plugin.remote.listDeletedFiles(PAGE_SIZE, first ? "" : this.pageToken);
 			if (this.closed) return;
 			// 冷启动时 Head 可能还没带回 pathEncryptionVersion：以响应里的逐行标志为准补解锁
 			if (resp.files.some((f) => f.pathEncrypted) && vaultKeys.isLocked()) {
@@ -229,7 +242,7 @@ class DeletedFilesModal extends Modal {
 			this.files.push(...resp.files);
 			this.pageToken = resp.nextPageToken;
 			this.hasMore = resp.hasMore;
-			if (Platform.isMobile && this.detailOpen) return; // 详情页期间不重绘列表
+			if (this.compact && this.detailOpen) return; // 详情页期间不重绘列表
 			this.renderList();
 		} catch (err) {
 			if (this.closed) return;
@@ -278,12 +291,15 @@ class DeletedFilesModal extends Modal {
 	private renderItem(file: DeletedFile): void {
 		const isSelected = this.selected === file;
 		const item = this.listEl.createDiv({
-			cls: `pickpen-history-item${Platform.isMobile ? " pickpen-history-mobile-item" : ""}${isSelected ? " is-selected" : ""}`,
+			cls: `pickpen-history-item${this.compact ? " pickpen-history-mobile-item" : ""}${isSelected ? " is-selected" : ""}`,
 		});
+		const slash = file.path.lastIndexOf("/");
+		item.createDiv({ cls: "pickpen-history-filename", text: file.path.slice(slash + 1) });
 		const meta = item.createDiv({ cls: "pickpen-history-item-meta" });
 		meta.createDiv({ cls: "pickpen-history-item-time", text: formatHistoryTime(file.deletedAt) });
 		meta.createDiv({ cls: "pickpen-history-item-size", text: formatHistorySize(file.size) });
-		item.createDiv({ cls: "pickpen-history-item-path", text: file.path });
+		if (slash > 0) item.createDiv({ cls: "pickpen-history-item-path", text: file.path.slice(0, slash) });
+		enableRowKeyboard(item);
 		item.addEventListener("click", () => void this.select(file));
 	}
 
@@ -297,8 +313,10 @@ class DeletedFilesModal extends Modal {
 		this.selectedContent = null;
 		this.selectedText = null;
 		this.selectedBinary = false;
-		if (Platform.isMobile) {
+		if (this.compact) {
+			this.listScroll = this.listEl.scrollTop;
 			this.mountMobileDetail();
+			this.previewHeadEl.createSpan({ text: file.path });
 		} else {
 			this.renderList();
 			this.previewHeadEl.empty();
@@ -369,6 +387,7 @@ class DeletedFilesModal extends Modal {
 			this.previewBodyEl.createDiv({ cls: "pickpen-vault-message", text: "二进制内容，无法预览（仍可恢复）" });
 			return;
 		}
+		const generation = this.selectionGeneration;
 		const target = createDiv({ cls: ["markdown-preview-sizer", "markdown-preview-section"] });
 		const component = new Component();
 		component.load();
@@ -376,14 +395,14 @@ class DeletedFilesModal extends Modal {
 			await MarkdownRenderer.render(this.app, this.selectedText, target, file.path, component);
 		} catch (err) {
 			component.unload();
-			if (this.closed) return;
+			if (!this.isCurrent(file, generation)) return;
 			this.previewBodyEl.createDiv({
 				cls: "pickpen-vault-message is-error",
 				text: `Markdown 渲染失败：${String(err)}`,
 			});
 			return;
 		}
-		if (this.closed || this.selected !== file) {
+		if (!this.isCurrent(file, generation)) {
 			component.unload();
 			return;
 		}
@@ -423,7 +442,10 @@ class DeletedFilesModal extends Modal {
 			new Notice("该文件名含当前系统不支持的字符，请在其他设备重命名后再恢复");
 			return;
 		}
-		if (await this.pathExists(file.path)) {
+		const generation = this.selectionGeneration;
+		const exists = await this.pathExists(file.path);
+		if (!this.isCurrent(file, generation) || this.restoring) return;
+		if (exists) {
 			this.confirmOverwrite(file.path, content);
 			return;
 		}
@@ -439,12 +461,11 @@ class DeletedFilesModal extends Modal {
 		new ButtonComponent(this.actionRowEl)
 			.setButtonText("确认恢复")
 			.setDestructive()
-			.setCta()
 			.onClick(() => void this.writeRestored(path, content));
 		new ButtonComponent(this.actionRowEl)
 			.setButtonText("取消")
 			.onClick(() => {
-				if (Platform.isMobile) this.renderMobileActions();
+				if (this.compact) this.renderMobileActions();
 				else this.renderDesktopActions();
 				this.updateActions();
 			});
