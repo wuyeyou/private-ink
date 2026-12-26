@@ -1,0 +1,27 @@
+# IDE
+.idea/
+.DS_Store
+
+# 依赖
+node_modules/
+
+# 本地环境配置
+.env.*.local
+
+# 生成物
+main.js
+
+/dist/
+
+# Deployment secrets and local state
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.db
+*.db-shm
+*.db-wal
+/backups/
+/objects/
+/data/

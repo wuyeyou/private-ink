@@ -1,0 +1,7 @@
+[Unit]
+Description=Renew Private Ink IP certificate
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/private-ink/certbot/bin/certbot renew --quiet --no-random-sleep-on-renew --deploy-hook "systemctl reload nginx"

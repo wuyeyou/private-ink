@@ -1,0 +1,32 @@
+{
+	"name": "private-ink",
+	"version": "0.2.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"build": "node esbuild.config.mjs production",
+		"dev": "node esbuild.config.mjs",
+		"lint": "eslint .",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"build:server": "esbuild server/cli.ts --bundle --platform=node --target=node24 --outfile=dist/ink.cjs",
+		"package": "npm run build && python3 deploy/package.py"
+	},
+	"dependencies": {
+		"@bufbuild/protobuf": "2.13.0",
+		"@connectrpc/connect": "2.1.1",
+		"@connectrpc/connect-node": "2.1.1",
+		"@connectrpc/connect-web": "2.1.1",
+		"diff": "^9.0.0"
+	},
+	"devDependencies": {
+		"@types/node": "^26.2.0",
+		"esbuild": "^0.25.0",
+		"eslint": "^9.39.5",
+		"eslint-plugin-obsidianmd": "^0.4.2",
+		"obsidian": "^1.14.4",
+		"typescript": "6.0.3",
+		"vitest": "^3.2.4"
+	}
+}

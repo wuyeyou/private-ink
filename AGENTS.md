@@ -1,0 +1,28 @@
+# Private Ink 维护约定
+
+## 项目定位
+
+Private Ink 是独立维护的个人多设备 Obsidian 同步插件与单用户自托管服务端。它源自 Pickpen Sync 1.8.3。保留完整历史、MIT 版权声明、源文件署名和发行包的第三方许可。上游供按需借鉴，不要求跟踪合并或支持其账号、商业接口和服务器。引入外部实现前核对许可、依赖和网络行为。
+
+数据安全与同步可靠性优先。以个人使用的实际收益衡量架构、协议和产品改动。可以重构，先说明解决的问题和验证方法，避免增加没有实际用途的抽象或依赖。核心同步语义、持久化格式和大规模架构改动应单独设计，明确旧端共存、迁移、失败恢复和回退路径后再实施。
+
+## 先读什么
+
+- 先检查 git status、分支、近期提交、README.md、PRIVACY.md 和 TESTING.md。保护已有改动。公开历史始于 0.2.0，保留已有提交和发布标签。
+- src/index.ts 装配生命周期。src/private-server.ts、session-store.ts、auth.ts、remote-connect.ts 负责服务器隔离、设备会话和请求边界。服务端入口是 server/cli.ts，配对在 server/auth.ts，快照和历史在 server/sync.ts。
+- src/sync/session.ts 串行协调扫描、计划、提交和落盘。planner.ts、rename-edit.ts、merge-pass.ts 决定归并，applier.ts 执行写入和回收，base-store.ts 与 pending-store.ts 负责基线和恢复。src/crypto 负责内容、路径和本机密钥。
+
+## 数据边界
+
+- 测试仅用合成笔记、独立临时库、临时 INK_DIR 和回环地址。真实 Obsidian 测试还要隔离 HOME、用户配置及应用数据。不要拿个人仓库、真实凭证或生产数据库做测试。deploy 下的远程脚本不是本地测试命令。部署、推送、发布及破坏性维护需要明确授权。
+- 保持插件 ID private-ink 和设备本地存储作用域稳定。保护设备授权、记住的密钥、历史版本、同步状态及配置。不要把凭证、服务器地址或本机密钥放进发行包或可同步配置。插件自身及旧 Pickpen 插件目录都要排除。禁止后台遥测和预设官方服务地址。
+- 沿用的 Login、email、code 分别承担配对、设备名及配对密钥。src/gen 下的 user、sync 描述符属于既有通信格式，不能按名称删除字段、重排编号或手改生成代码。保留 CSS 选择器和已有存储键的兼容性。判断去留应检查运行入口、调用方和业务价值。
+- 保护共同基线、文件 ID、快照并发校验、加密寻址与历史。不可仅凭同名或同哈希推断身份，不自动清理历史重复文件。保留 0.1.1 的跨路径归并、冲突通知、写后验证、库内回收和 Pending 重放保护。身份不明时优先保留双方内容。
+
+## 验证与交付
+
+使用 Node 24、npm、Python 3。执行 npm ci、npm run typecheck、npm run lint、npm test、npm run package、npm run build:server 和 git diff --check。测试故障注入可能输出预期错误，以断言和退出码判断结果。
+
+重点回归 tests/rename-planner.test.ts、tests/rename-apply.test.ts 和 tests/private-sync.test.ts。检查两种提交顺序、明文和加密、路径占用、同名重建、冲突提示、中断恢复与历史。变更客户端生命周期或存储时增加旧版升级实测，说明未覆盖的平台。
+
+版本同步维护 manifest.json、package.json、package-lock.json 和 versions.json，保留旧版映射。发行包仅收录插件文件和许可。按用途拆分提交，发行标签使用与 manifest.json 完全相同的裸版本号，推送标签会触发公开发布，默认只在本地操作。不要改写已有历史。
