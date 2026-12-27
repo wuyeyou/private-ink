@@ -3,6 +3,7 @@
 // 第二个 Session，只设置 rerun_requested，当前 Session 结束后合并运行下一轮。
 // 运行期间的新文件事件进入下一轮 dirty 集合，不混入本轮已取得快照的计划。
 
+import type { ObservedFiles } from "./base-store";
 import { App, Platform, TFolder, normalizePath } from "obsidian";
 
 import { openForLocal, remoteHash, sealForRemote, vaultKeys } from "../crypto/vault-key-store";
@@ -1030,14 +1031,16 @@ export class ReconcileSession {
 		const modified = new Set(this.modified), created = new Set(this.created);
 		this.roundConfirmedDeletes = new Set(this.confirmedDeletePaths);
 		const renamed = this.suppressRenameHints ? new Map<string, string>() : new Map(this.renameHints);
+		const observed: ObservedFiles = new Map();
 		const localRes = await localBuilder.refresh({
+			observed,
 			onProgress: scanProgress,
 			vault: app.vault,
 			base,
 			dirtyPaths: this.dirtyPaths,
 			renameHints: renamed, // 12023 抑制期不继承身份
-			forceAudit,
-			rehashAll,
+			forceAudit: forceAudit || baseStore.needsStatAudit,
+			rehashAll: rehashAll || baseStore.needsStatAudit,
 			filter,
 			caseInsensitive: this.deps.caseInsensitive,
 			isMobile: Platform.isMobile,
@@ -1073,10 +1076,11 @@ export class ReconcileSession {
 			head.unchanged &&
 			base &&
 			baseModeMatches &&
-			!scopeExpanded &&
+			!baseStore.needsStatAudit && !scopeExpanded &&
 			!baseNeedsExternalCleanup &&
 			(localRoot === base.base_root_hash || sameEntriesExcept(filter, local.entries, base.entries))
 		) {
+			if (observed.size) await baseStore.cacheObserved(observed, this.nextDirtyPaths);
 			this.finishRound(); // 无变化的空轮次也是一次完成的同步
 			return;
 		}
@@ -1278,7 +1282,7 @@ export class ReconcileSession {
 		const unverified = (path: string): boolean => blockedNow.has(path) || outOfScope(path);
 		// 竞态暂缓路径单独处理：不写 local_*，也不写 out_of_scope——解除暂缓后应作为普通本地修改上传，
 		// 而不是被 Bootstrap 判成冲突副本（见 BaseSaveOptions.deferred）
-		const deferred = (path: string): boolean => this.deferredRacePaths.has(path) || this.nextDirtyPaths.has(path);
+		const deferred = (path: string): boolean => this.deferredRacePaths.has(path);
 		const onMismatch = (path: string) => this.addDirty(path);
 
 		if (!hasWork) {
@@ -1289,7 +1293,7 @@ export class ReconcileSession {
 			// 远端真值，凡有本地改动都算错 target_root_hash（12018，提交失败 ⇒ Base 不前进 ⇒
 			// 死循环）。不等就保持旧 Base（落后无害：下一轮 Head 不再匹配，自然改走完整 Manifest）
 			if (
-				(localRoot !== base?.base_root_hash || scopeExpanded || baseNeedsExternalCleanup) &&
+				(localRoot !== base?.base_root_hash || baseStore.needsStatAudit || scopeExpanded || baseNeedsExternalCleanup) &&
 				planResult.target_root_hash === head.rootHash
 			) {
 				this.beginPhase("finishing");
@@ -1301,7 +1305,7 @@ export class ReconcileSession {
 					base_root_hash: head.rootHash,
 					entries: planResult.target_entries,
 					path_mode: pathMode,
-				}, { unverified, outOfScope, deferred, onMismatch });
+				}, { unverified, outOfScope, deferred, onMismatch, observed, dirty: this.nextDirtyPaths });
 			} else if (planResult.target_root_hash !== head.rootHash) {
 				debugLog.warn("[pickpen] 目标树与远端 Head 不符，本轮不写 Base（避免落盘不自洽的基线）");
 			}
@@ -1543,7 +1547,7 @@ export class ReconcileSession {
 			base_root_hash: commit.rootHash,
 			entries: planResult.target_entries,
 			path_mode: pathMode,
-		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch });
+		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch, observed, dirty: this.nextDirtyPaths });
 		await pendingStore.clear();
 		await this.applier.cleanupTemp(this.tmpDir);
 		this.finishRound();
@@ -1813,7 +1817,7 @@ export class ReconcileSession {
 					entries: manifest.entries,
 					path_mode: pathMode,
 				}, {
-					deferred: path => this.nextDirtyPaths.has(path),
+					dirty: this.nextDirtyPaths,
 					onMismatch: path => this.addDirty(path),
 					unverified: (path) =>
 						skippedPaths.has(path) ||

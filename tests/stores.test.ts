@@ -1,10 +1,13 @@
 // BaseStore（Base Snapshot Store）与 PendingStore 测试：
 // 三重校验、原子写、损坏 → 安全 Bootstrap（spec §6.4/§9.4）
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { BaseStore } from "../src/sync/base-store";
 import { PendingStore } from "../src/sync/pending-store";
 import type { Plugin } from "obsidian";
 import type { Snapshot } from "../src/sync/types";
+
+const diskHash = createHash("sha256").update(new Uint8Array(123)).digest("hex");
 
 /** mock adapter：插件文件（sync-index/pending）内存读写 + 磁盘文件（vault 内）固定 stat */
 function mockAdapter(initial: Record<string, string> = {}, diskFiles: string[] = ["a.md"]) {
@@ -14,6 +17,7 @@ function mockAdapter(initial: Record<string, string> = {}, diskFiles: string[] =
 		files,
 		writes,
 		adapter: {
+			async readBinary() { return new ArrayBuffer(123); },
 			async read(path: string): Promise<string> {
 				if (!(path in files)) throw new Error("not found");
 				return files[path];
@@ -57,7 +61,7 @@ function baseSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 		base_revision: "3",
 		base_root_hash: "root-abc",
 		entries: {
-			"a.md": { state: "active", content_hash: "a".repeat(64), size: "10" },
+			"a.md": { state: "active", content_hash: diskHash, size: "123" },
 		},
 		...overrides,
 	};
@@ -133,7 +137,7 @@ describe("BaseStore", () => {
 		expect(parsed.entries["a.md"].local_size).toBeUndefined();
 		// 关键：不能沿用 unverified 的 out_of_scope，否则解除后会变成冲突副本而不是正常上传
 		expect(parsed.entries["a.md"].out_of_scope).toBeUndefined();
-		expect(parsed.entries["a.md"].content_hash).toBe("a".repeat(64));
+		expect(parsed.entries["a.md"].content_hash).toBe(diskHash);
 	});
 
 	it("outOfScope 优先于 deferred（被选择性同步排除的路径仍按 Bootstrap 裁决）", async () => {
@@ -154,8 +158,8 @@ describe("BaseStore", () => {
 		await store.saveBase(
 			baseSnapshot({
 				entries: {
-					"excluded.txt": { state: "active", content_hash: "a".repeat(64), size: "1" },
-					"kept.md": { state: "active", content_hash: "b".repeat(64), size: "1" },
+					"excluded.txt": { state: "active", content_hash: diskHash, size: "123" },
+					"kept.md": { state: "active", content_hash: diskHash, size: "123" },
 				},
 			}),
 			{ unverified: (path) => path === "excluded.txt" },
@@ -165,14 +169,14 @@ describe("BaseStore", () => {
 		expect(parsed.entries["excluded.txt"].local_mtime).toBeUndefined();
 		// 且不能落成“已达成的基线”：本地缺失时 planner 必须按 Bootstrap 处理，不能推断删除
 		expect(parsed.entries["excluded.txt"].out_of_scope).toBe(true);
-		expect(parsed.entries["excluded.txt"].content_hash).toBe("a".repeat(64)); // 内容哈希保留（远端状态）
+		expect(parsed.entries["excluded.txt"].content_hash).toBe(diskHash); // 内容哈希保留（远端状态）
 		expect(parsed.entries["kept.md"].local_mtime).toBe("1700000000000");
 	});
 
 	it("outOfScope 的条目带 out_of_scope 标记（planner 据此按 Bootstrap 裁决），离开范围后清掉", async () => {
 		const m = mockAdapter({}, ["plugin.js"]);
 		const store = new BaseStore(mockPlugin(m.adapter), "dev-1");
-		const entry = { state: "active" as const, content_hash: "a".repeat(64), size: "1" };
+		const entry = { state: "active" as const, content_hash: diskHash, size: "123" };
 		await store.saveBase(baseSnapshot({ entries: { "plugin.js": entry } }), {
 			unverified: () => true,
 			outOfScope: () => true,
@@ -180,7 +184,7 @@ describe("BaseStore", () => {
 		let parsed = JSON.parse(m.files[".obsidian/plugins/pickpen/sync-base.json"]) as Snapshot;
 		// 远端回声：内容哈希保留（目标树要用），但不带 local_*，且标记为「不在范围内」
 		expect(parsed.entries["plugin.js"].out_of_scope).toBe(true);
-		expect(parsed.entries["plugin.js"].content_hash).toBe("a".repeat(64));
+		expect(parsed.entries["plugin.js"].content_hash).toBe(diskHash);
 		expect(parsed.entries["plugin.js"].local_mtime).toBeUndefined();
 
 		// 开关打开后该路径进入范围：标记必须清掉，否则用户后续的本地修改只会生成冲突副本
@@ -200,8 +204,8 @@ describe("BaseStore", () => {
 			entries: {
 				"plugin.js": {
 					state: "active" as const,
-					content_hash: "a".repeat(64),
-					size: "1",
+					content_hash: diskHash,
+					size: "123",
 					out_of_scope: true,
 				},
 			},
@@ -217,14 +221,14 @@ describe("BaseStore", () => {
 				baseSnapshot({
 					entries: {
 						// 被选择性同步排除的路径：写基线时没校验过本地内容（无 local_*）
-						"plugin.js": { state: "active", content_hash: "a".repeat(64), size: "1" },
+						"plugin.js": { state: "active", content_hash: diskHash, size: "123" },
 						// 已校验的路径：带 local_*，不是回声
 						"note.md": {
 							state: "active",
-							content_hash: "b".repeat(64),
-							size: "1",
+							content_hash: diskHash,
+							size: "123",
 							local_mtime: "1",
-							local_size: "1",
+							local_size: "123",
 						},
 					},
 				}),
@@ -243,7 +247,7 @@ describe("BaseStore", () => {
 		await store.saveBase(
 			baseSnapshot({
 				entries: {
-					"gone.md": { state: "active", content_hash: "b".repeat(64), size: "1" },
+					"gone.md": { state: "active", content_hash: diskHash, size: "123" },
 				},
 			}),
 		);

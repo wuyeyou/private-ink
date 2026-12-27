@@ -744,24 +744,76 @@ it("does not relocate a confirmed replacement already synced at the old path", a
 	await expectAmbiguous(a, b, { [oldPath]: edited, [newPath]: original });
 });
 
-it.each([false,true])("uploads edits made after commit across immediate restart (encrypted %s)", async encrypted => {
-	const { a,b,vault } = await baseline(encrypted ? "private note" : undefined);
-	b.write(oldPath,"first");
+it.each([false, true])("uploads edits made after commit across immediate restart (encrypted %s)", async encrypted => {
+	const { a, b, vault } = await baseline(encrypted ? "private note" : undefined);
+	b.write(oldPath, "first");
 	const send = b.remote.commitSnapshot.bind(b.remote);
-	vi.spyOn(b.remote,"commitSnapshot").mockImplementationOnce(async (...args) => {
+	vi.spyOn(b.remote, "commitSnapshot").mockImplementationOnce(async (...args) => {
 		const response = await send(...args);
-		b.write(oldPath,"second");
+		b.write(oldPath, "second");
 		return response;
 	});
 	const clear = b.pendingStore.clear.bind(b.pendingStore);
-	vi.spyOn(b.pendingStore,"clear").mockImplementationOnce(async () => {
+	vi.spyOn(b.pendingStore, "clear").mockImplementationOnce(async () => {
 		await clear();
 		b.session.dispose();
 	});
 	await b.session.requestManualRun();
-	const y = await mount(root,b,vault.vaultId);
+	const y = await mount(root, b, vault.vaultId);
 	await y.sync();
 	await a.sync();
 	expect(a.read(oldPath)).toBe("second");
 	expect(b.status()?.allSynced).toBe(false);
+});
+
+it("audits inconsistent 0.2.1 stats once, then skips an unchanged binary on restart", async () => {
+	const { a, b, vault } = await baseline("upgrade");
+	a.write("sample.pdf", randomBytes(8192));
+	await a.sync();
+	await b.sync();
+	b.session.dispose();
+	const path = b.abs(pluginDir + "/sync-base.json");
+	const base = b.baseStore.getBase()!;
+	delete base.stats_verified;
+	writeFileSync(b.abs(oldPath), edited);
+	base.entries[oldPath].local_mtime = String(statSync(b.abs(oldPath)).mtimeMs);
+	writeFileSync(path, JSON.stringify(base));
+	const y = await mount(root, b, vault.vaultId);
+	await y.sync();
+	await a.sync();
+	expect(a.read(oldPath)).toBe(edited);
+	expect(y.baseStore.getBase()?.stats_verified).toBe(true);
+	y.session.dispose();
+	const z = await mount(root, y, vault.vaultId);
+	const read = vi.spyOn(z.vaultApi.adapter, "readBinary");
+	await z.sync();
+	expect(read).not.toHaveBeenCalledWith("sample.pdf");
+});
+
+it.each(["lost reply", "before clear", "no event"])("retains a same-length edit across %s", async mode => {
+	const { a, b, vault } = await baseline("interrupted");
+	b.write(oldPath, "BBBB");
+	const commit = b.remote.commitSnapshot.bind(b.remote);
+	vi.spyOn(b.remote, "commitSnapshot").mockImplementationOnce(async args => {
+		const response = await commit(args);
+		if (mode === "no event") writeFileSync(b.abs(oldPath), "CCCC");
+		else b.write(oldPath, "CCCC");
+		if (mode === "lost reply") {
+			b.session.dispose();
+			throw Error("response lost");
+		}
+		return response;
+	});
+	if (mode === "before clear") vi.spyOn(b.pendingStore, "clear").mockImplementationOnce(async () => {
+		b.session.dispose();
+		throw Error("leave pending");
+	});
+	await b.session.requestManualRun();
+	if (mode !== "no event") expect(b.status().allSynced).toBe(false);
+	b.session.dispose();
+	const y = await mount(root, b, vault.vaultId);
+	await y.sync();
+	await a.sync();
+	expect(a.read(oldPath)).toBe("CCCC");
+	expect(y.pendingStore.getPending()).toBeNull();
 });

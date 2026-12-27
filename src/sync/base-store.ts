@@ -14,7 +14,11 @@ import type { Entry, Snapshot } from "./types";
 
 export type BaseLoadResult = "ok" | "no-base" | "corrupt";
 
+export type ObservedFiles = Map<string, { hash: string; mtime: number; size: number }>;
+
 export interface BaseSaveOptions {
+	observed?: ObservedFiles;
+	dirty?: ReadonlySet<string>;
 	onMismatch?: (path: string) => void;
 	/**
 	 * 本轮**没有**校验过磁盘内容的路径（被选择性同步排除、被阻塞等）。
@@ -113,13 +117,10 @@ export class BaseStore {
 		return "ok";
 	}
 
-	/**
-	 * 写新 Base。写盘前对每个 active 条目重新 stat，记录实际落盘 mtime/size；
-	 * 磁盘上已不存在的 active 条目删除其 local_* 快路径字段（下一轮按 dirty 处理）。
-	 *
-	 * base-only 字段（local_*、out_of_scope）一律由本方法按本轮实况重写，不让它们随条目回流：
-	 * 写盘前先剥掉，再按 unverified / outOfScope 两个判定重新落。
-	 */
+	get needsStatAudit(): boolean {
+		return !!this.base && this.base.stats_verified !== true;
+	}
+
 	/**
 	 * 仅更新 Head 口径（路径加密迁移专用）：保留 entries 与 local_* 快路径，绝不重写 stat。
 	 * 迁移只改变路径/root 口径，内容与上次扫描时一致；若期间本地被改动，旧 local_mtime/size
@@ -138,10 +139,29 @@ export class BaseStore {
 		this.dirty = false;
 	}
 
+	/** 下载等自写事件也会推迟缓存。后续审计已读过对应文件时补齐，不重复读大附件。 */
+	async cacheObserved(observed: ObservedFiles, dirty: ReadonlySet<string>): Promise<void> {
+		const b = this.base;
+		if (!b || b.key_epoch !== vaultKeys.getEpoch()) return;
+		let entries: Snapshot["entries"] | undefined;
+		for (const [path, stat] of observed) {
+			const e = b.entries[path];
+			if (!e || e.out_of_scope || e.state !== "active" || dirty.has(path) ||
+				e.content_hash !== stat.hash || e.size !== String(stat.size) ||
+				(e.local_mtime === String(stat.mtime) && e.local_size === e.size)) continue;
+			entries ??= { ...b.entries };
+			entries[path] = { ...e, local_mtime: String(stat.mtime), local_size: e.size };
+		}
+		if (!entries) return;
+		const snapshot = { ...b, entries };
+		await this.atomicWrite(JSON.stringify(snapshot));
+		this.base = snapshot;
+	}
+
 	async saveBase(snapshot: Snapshot, opts: BaseSaveOptions = {}): Promise<void> {
 		// 把「写这份基线时用的内容密钥代次」一并落盘：它是判断内容寻址口径是否变化的唯一可靠依据，
 		// 只放在内存里的话，转换中途失败/关闭 Obsidian 后重开就会误判成「没有工作可做」
-		snapshot = { ...snapshot, key_epoch: vaultKeys.getEpoch(), scope_marked: true };
+		snapshot = { ...snapshot, key_epoch: vaultKeys.getEpoch(), scope_marked: true, stats_verified: true };
 		const entries: Record<string, Entry> = {};
 		for (const [path, e] of Object.entries(snapshot.entries)) {
 			const { local_mtime: _m, local_size: _s, out_of_scope: _o, ...rest } = e;
@@ -165,6 +185,10 @@ export class BaseStore {
 				entries[path] = { ...rest, out_of_scope: true };
 				continue;
 			}
+			if (opts.dirty?.has(path)) {
+				entries[path] = rest;
+				continue;
+			}
 			let stat: { mtime: number; size: number } | null = null;
 			try {
 				stat = await this.app.vault.adapter.stat(path);
@@ -172,13 +196,19 @@ export class BaseStore {
 				// 视为不存在
 			}
 			entries[path] = rest;
-			if (!stat || !e.content_hash || opts.deferred?.(path)) continue;
+			if (!stat || !e.content_hash || opts.dirty?.has(path)) continue;
 			// 不能把提交后的新 stat 贴到旧内容上。未变化的文件沿用原证明，其余只缓存读前
 			// stat 与实测内容一致的结果。读失败仍保留远端基线，下次审计必须重算。
 			const prev = this.base?.entries[path];
 			const mtime = String(stat.mtime), size = String(stat.size);
-			const verified = prev?.content_hash === e.content_hash && prev.local_mtime === mtime &&
-				prev.local_size === size && this.base?.key_epoch === snapshot.key_epoch;
+			if (e.size !== size) {
+				opts.onMismatch?.(path);
+				continue;
+			}
+			const observed = opts.observed?.get(path);
+			const verified = observed ? observed.hash === e.content_hash && observed.mtime === stat.mtime &&
+				observed.size === stat.size : !this.needsStatAudit && prev?.content_hash === e.content_hash &&
+				prev.local_mtime === mtime && prev.local_size === size && this.base?.key_epoch === snapshot.key_epoch;
 			if (!verified) {
 				try {
 					const bytes = await this.app.vault.adapter.readBinary(path);
@@ -190,7 +220,7 @@ export class BaseStore {
 					continue;
 				}
 			}
-			if (!opts.deferred?.(path)) entries[path] = { ...rest, local_mtime: mtime, local_size: size };
+			if (!opts.dirty?.has(path)) entries[path] = { ...rest, local_mtime: mtime, local_size: size };
 		}
 		const payload = JSON.stringify({ ...snapshot, entries });
 		await this.atomicWrite(payload);

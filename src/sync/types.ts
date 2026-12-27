@@ -29,6 +29,8 @@ export interface Entry {
 
 /** Base Snapshot（sync-base.json，schema v2）与 Local/Remote Snapshot 的统一形状 */
 export interface Snapshot {
+	/** 0.2.2 起只缓存经内容验证的本地 stat。老 Base 首次使用需重新核对。 */
+	stats_verified?: boolean;
 	schema_version: 2;
 	device_id: string;
 	vault_id: string; // 十进制字符串

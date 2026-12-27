@@ -14,6 +14,7 @@
 
 import { TFolder, type TFile, type Vault } from "obsidian";
 
+import type { ObservedFiles } from "./base-store";
 import { debugLog } from "../debug-log";
 import { ProgressTracker, type ProgressCallback } from "./progress";
 import { isTooBig, normalize } from "../excludes";
@@ -35,6 +36,8 @@ import {
 } from "./utils";
 
 export interface LocalScanContext {
+	/** 本轮内容实测值与读前元数据，供 Base 写入时复用。 */
+	observed?: ObservedFiles;
 	vault: Vault;
 	base: Snapshot | null;
 	/** 本轮 dirty 路径（增量模式）；null/undefined = 无 dirty（跳过增量） */
@@ -334,9 +337,13 @@ export class LocalSnapshotBuilder {
 				await yieldCtl.tick(100, 50);
 				const finish = tracker.start(f.path);
 				try {
+					const mtime = (disk.get(f.path)?.stat ?? configStat.get(f.path))?.mtime;
 					const content = await ctx.vault.adapter.readBinary(f.path);
 					// 寻址哈希：加密仓库为密文哈希，未加密仓库为明文 SHA-256；size 恒为明文大小
 					const hash = await this.addressHash(content);
+					if (mtime !== undefined && f.size === content.byteLength) {
+						ctx.observed?.set(f.path, { hash, mtime, size: f.size });
+					}
 					return { path: f.path, hash, size: content.byteLength };
 				} catch {
 					return null; // 读取失败 → blocked
