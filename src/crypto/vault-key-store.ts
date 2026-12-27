@@ -13,7 +13,7 @@
 import { debugLog } from "../debug-log";
 import { sha256Hex } from "../sync/content-hash";
 import type { KeyValueStore } from "../session-store";
-import { isEncryptedBlob, keyEpoch, openBlob, sealBlob, unwrapDek, type VaultKeyParams } from "./vault-crypto";
+import { bytesToHex, hexToBytes, isEncryptedBlob, keyEpoch, openBlob, sealBlob, unwrapDek, type VaultKeyParams } from "./vault-crypto";
 import { PathCrypto } from "./path-crypto";
 
 export const VAULT_KEY_PREFIX = "private-ink:vaultkey:v1:";
@@ -366,18 +366,6 @@ export class VaultKeyStore {
 			// 写失败只影响下次启动的初值，不影响本次会话
 		}
 	}
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-	let hex = "";
-	for (const b of bytes) hex += b.toString(16).padStart(2, "0");
-	return hex;
-}
-
-function hexToBytes(hex: string): Uint8Array {
-	const out = new Uint8Array(hex.length >> 1);
-	for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-	return out;
 }
 
 /** 绑定仓库的内容密钥状态单例（同步内核与 UI 共用） */

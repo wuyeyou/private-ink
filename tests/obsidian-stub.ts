@@ -34,7 +34,6 @@ export class TExternalFile extends TFile {
 }
 export class TFolder extends TAbstractFile {}
 export class Vault {
-	// stub：不建模 adapter/getBasePath，vaultScopeKey 在测试中不调用
 	adapter: unknown = null;
 }
 export class App { vault = new Vault(); }

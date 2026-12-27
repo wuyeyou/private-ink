@@ -1,5 +1,5 @@
 // 绑定归属判定（纯函数）：登录后 / 仓库列表加载成功后核验本地 vaultId 是否仍属于当前账号。
-// 绑定主键是 vaultId；vaultOwner 是绑定时写下的归属证明，随 data.json 跨端共享。
+// 绑定主键是 vaultId；vaultOwner 是绑定时写下的归属证明，保存在本机 ServerProfile，email 是配对设备名。
 
 import type { VaultInfo } from "./types";
 
@@ -13,7 +13,7 @@ export interface LoginBindingInput {
 	vaultId: string;
 	vaultName: string;
 	owner?: BindingOwner;
-	/** 本会话绑定记忆（内存）；仅在列表核验失败时作为老 data.json 的兜底证据 */
+	/** 本会话绑定记忆（内存）；仅在列表核验失败时作为原绑定 的兜底证据 */
 	sessionBinding: BindingOwner | null;
 }
 
@@ -25,7 +25,7 @@ function sameEmail(a: string, b: string): boolean {
 	return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-/** owner 是否证明该 vaultId 属于当前账号（邮箱大小写不敏感） */
+/** owner 是否证明该 vaultId 与当前绑定和设备名一致（忽略大小写） */
 export function bindingOwnerMatches(owner: BindingOwner | undefined, vaultId: string, email: string): boolean {
 	return !!owner && owner.vaultId === vaultId && sameEmail(owner.email, email);
 }
@@ -38,7 +38,7 @@ export function needsOwnershipVerification(input: LoginBindingInput): boolean {
 /**
  * 登录后的绑定决策。
  * listed === null 表示 ListVaults 失败：只在「owner 缺失 + 本会话记忆匹配」时沿用；
- * 明确的「owner 属于其他账号」优先于会话记忆。
+ * 已有的设备名不匹配记录优先于会话记忆。
  */
 export function evaluateLoginBinding(
 	input: LoginBindingInput,

@@ -91,18 +91,6 @@ describe("SessionStore 基本存取", () => {
 		expect(store.deviceId).toBe("dev-A");
 	});
 
-	it("setEmail / vaultOwner 记忆", () => {
-		const kv = memoryKV();
-		const store = new SessionStore(kv, "scopeA");
-		store.load();
-		store.setEmail("pre@x.com");
-		expect(store.email).toBe("pre@x.com");
-		store.setVaultOwner("3", "a@x.com");
-		expect(store.vaultOwner).toEqual({ vaultId: "3", email: "a@x.com" });
-		store.clearVaultOwner();
-		expect(store.vaultOwner).toBeUndefined();
-	});
-
 	it("存储已满提醒日期持久化，并可在容量恢复后清除", () => {
 		const kv = memoryKV();
 		const store = new SessionStore(kv, "scopeA");
@@ -120,20 +108,7 @@ describe("SessionStore 基本存取", () => {
 		expect(again.storageLimitAlertActive).toBe(false);
 	});
 
-	it("新版本软提醒按设备持久化（不进 data.json）", () => {
-		const kv = memoryKV();
-		const store = new SessionStore(kv, "scopeA");
-		store.load();
-		expect(store.versionNoticeVersion).toBeUndefined();
 
-		store.markVersionNoticeShown("1.9.0");
-		expect(store.versionNoticeVersion).toBe("1.9.0");
-
-		// 另一台设备有独立的 localStorage：不会因为这台看过就不再提醒
-		const otherDevice = new SessionStore(memoryKV(), "scopeA");
-		otherDevice.load();
-		expect(otherDevice.versionNoticeVersion).toBeUndefined();
-	});
 });
 
 describe("SessionStore 健壮性", () => {
@@ -164,4 +139,20 @@ describe("SessionStore 健壮性", () => {
 		expect(d).toMatch(/^[0-9a-f-]{36}$/);
 		expect(store.hasToken()).toBe(false);
 	});
+});
+
+it("reads schema 1 sessions containing retired fields without leaking them into settings", () => {
+	const kv = memoryKV();
+	kv.setItem(sessionKeyForScope("scope"), JSON.stringify({
+		schema: 1, deviceId: "device", accessToken: "test", versionNoticeVersion: "1.9.0",
+		vaultOwner: { vaultId: "old", email: "old" },
+	}));
+	const store = new SessionStore(kv, "scope");
+	store.load();
+	const settings = { ...DEFAULT_SETTINGS };
+	store.applyTo(settings);
+	expect(settings.deviceId).toBe("device");
+	expect(settings.accessToken).toBe("test");
+	expect(settings.vaultOwner).toBeUndefined();
+	expect(settings).not.toHaveProperty("versionNoticeVersion");
 });

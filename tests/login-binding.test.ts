@@ -197,3 +197,13 @@ describe("afterLogin", () => {
 		expect(opener).not.toHaveBeenCalled();
 	});
 });
+
+it("同一服务器重新配对更改设备名，列表核验成功后保留绑定并刷新本机记录", async () => {
+	const saveSettings = vi.fn(async () => {});
+	const host = baseHost({ email: "平板", vaultOwner: { vaultId: "76", email: "旧设备名" } }, { saveSettings });
+	const listed = vi.fn(async () => [{ vaultId: "76", name: "测试仓库" } as VaultInfo]);
+	expect((await callResolve(host, listed)).kind).toBe("adopt");
+	expect(listed).toHaveBeenCalledOnce();
+	expect(host.settings.vaultOwner).toEqual({ vaultId: "76", email: "平板" });
+	expect(saveSettings).toHaveBeenCalledOnce();
+});
