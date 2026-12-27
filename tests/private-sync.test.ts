@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { request } from "node:http";
 import * as timing from "../src/sync/utils";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -766,6 +766,114 @@ it.each([false, true])("uploads edits made after commit across immediate restart
 	expect(b.status()?.allSynced).toBe(false);
 });
 
+it.each([false, true])("recovers saved edit after restart and remote move (encrypted %s)", async encrypted => {
+	const { a, b, vault, id } = await baseline(encrypted ? "private note" : undefined);
+	b.write(oldPath, "intermediate");
+	b.write(oldPath, edited);
+	await persisted(b);
+	b.session.dispose();
+	a.move(oldPath, newPath);
+	await a.sync();
+	const y = await mount(root, b, vault.vaultId);
+	await y.sync();
+	await a.sync();
+	await expectMoved(a, y, id, newPath);
+});
+
+const changesFile = pluginDir + "/sync-local-v1.json";
+
+async function persisted(d: Device, field = "hash") {
+	await vi.waitFor(() => {
+		const data = JSON.parse(d.read(changesFile)) as { payload: string };
+		expect(data.payload).toContain('"' + field + '":');
+	}, { timeout: 3000 });
+}
+
+it.each([false, true])("checks a persisted chain of moves after the editor submits first (encrypted %s)", async encrypted => {
+	const { a, b, vault, id } = await baseline(encrypted ? "offline" : undefined);
+	const dest = "整理/📚/" + newPath;
+	b.move(oldPath, "temp.md");
+	b.move("temp.md", dest);
+	await persisted(b);
+	b.session.dispose();
+	a.write(oldPath, edited);
+	await a.sync();
+	const y = await mount(root, b, vault.vaultId);
+	await y.sync();
+	await a.sync();
+	await expectMoved(a, y, id, dest);
+	expect(existsSync(y.abs(changesFile))).toBe(false);
+});
+
+it.each(["identical", "different", "replacement first"])("retains replacement veto across restart (%s)", async mode => {
+	const { a, b, vault } = await baseline("replacement");
+	b.write(oldPath, edited);
+	await persisted(b);
+	b.remove(oldPath);
+	b.write(oldPath, mode === "identical" ? original : edited);
+	await vi.waitFor(() => expect(b.read(changesFile)).toContain('broken\\":true'));
+	b.session.dispose();
+	const y = await mount(root, b, vault.vaultId);
+	if (mode !== "different") await y.sync();
+	a.move(oldPath, newPath);
+	await a.sync();
+	await y.sync();
+	const expected = { [oldPath]: mode === "identical" ? original : edited, [newPath]: original };
+	if (mode === "replacement first") await expectAmbiguous(y, a, expected);
+	else await expectAmbiguous(a, y, expected);
+});
+
+it.each(["corrupt", "missing", "stale", "expired", "profile", "reset", "write failure"])(
+	"rejects untrustworthy restart evidence (%s)", async mode => {
+		const { a, b, vault } = await baseline();
+		if (mode === "write failure") {
+			const write = b.vaultApi.adapter.write.bind(b.vaultApi.adapter);
+			vi.spyOn(b.vaultApi.adapter, "write").mockImplementation(async (path, value) => {
+				if (path === changesFile) throw Error("quota");
+				await write(path, value);
+			});
+		}
+		b.write(oldPath, edited);
+		if (mode !== "write failure") await persisted(b);
+		else await new Promise(resolve => window.setTimeout(resolve, 250));
+		if (mode === "reset") {
+			b.session.reset();
+			await vi.waitFor(() => expect(existsSync(b.abs(changesFile))).toBe(false));
+		}
+		b.session.dispose();
+		if (mode === "corrupt") writeFileSync(b.abs(changesFile), "{");
+		if (mode === "missing") rmSync(b.abs(changesFile));
+		if (mode === "stale") writeFileSync(b.abs(oldPath), "independent");
+		if (mode === "expired") {
+			const now = Date.now();
+			vi.spyOn(Date, "now").mockReturnValue(now + 31 * 86400000);
+		}
+		a.move(oldPath, newPath);
+		await a.sync();
+		const y = await mount(root, b, vault.vaultId, mode === "profile" ? crypto.randomUUID() : undefined);
+		await y.sync();
+		await expectAmbiguous(a, y, { [oldPath]: mode === "stale" ? "independent" : edited, [newPath]: original });
+	},
+);
+
+it("rehashes a saved dirty path despite unchanged size and timestamp", async () => {
+	const { a, b, vault } = await baseline();
+	const stamp = new Date(1700000000000);
+	b.write(oldPath, "bbbb");
+	utimesSync(b.abs(oldPath), stamp, stamp);
+	await b.sync();
+	await a.sync();
+	b.write(oldPath, "cccc");
+	utimesSync(b.abs(oldPath), stamp, stamp);
+	await persisted(b, "before");
+	b.session.dispose();
+	const y = await mount(root, b, vault.vaultId);
+	expect(y.status().allSynced).toBe(false);
+	await y.sync();
+	await a.sync();
+	expect(a.read(oldPath)).toBe("cccc");
+});
+
 it("audits inconsistent 0.2.1 stats once, then skips an unchanged binary on restart", async () => {
 	const { a, b, vault } = await baseline("upgrade");
 	a.write("sample.pdf", randomBytes(8192));
@@ -816,4 +924,22 @@ it.each(["lost reply", "before clear", "no event"])("retains a same-length edit 
 	await a.sync();
 	expect(a.read(oldPath)).toBe("CCCC");
 	expect(y.pendingStore.getPending()).toBeNull();
+});
+
+it("revalidates the moved file after restart and rejects a changed destination", async () => {
+	const { a, b, vault } = await baseline();
+	b.move(oldPath, newPath);
+	await persisted(b);
+	b.session.dispose();
+	writeFileSync(b.abs(newPath), "unrelated");
+	a.write(oldPath, edited);
+	await a.sync();
+	const y = await mount(root, b, vault.vaultId);
+	await y.sync();
+	await a.sync();
+	expect(y.warnings.flat()).toEqual(expect.arrayContaining([oldPath, newPath]));
+	for (const d of [a, y]) {
+		expect(d.read(oldPath)).toBe(edited);
+		expect(d.read(newPath)).toBe("unrelated");
+	}
 });

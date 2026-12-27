@@ -93,8 +93,9 @@ export function plan(input: PlanInput): SyncPlan {
 	const putLocal = (path: string, e: Entry): void => {
 		const kind = e.kind ?? KIND_FILE;
 		// 同步间隔内删后同名重建：扫描会按旧路径继承 UUID，不能把替代文件发布成原文编辑。
-		const replaced = kind === KIND_FILE && input.confirmedDeletePaths?.has(path) &&
-			input.renameEvidence?.created.has(path) && base?.entries[path]?.state === "active";
+		const replaced = kind === KIND_FILE && base?.entries[path]?.state === "active" &&
+			(input.renameEvidence?.replaced?.has(path) ||
+				(input.confirmedDeletePaths?.has(path) && input.renameEvidence?.created.has(path)));
 		const fileId = replaced ? newUUID() : e.file_id ?? newUUID();
 		const contentHash = kind === KIND_DIR ? "" : e.content_hash!;
 		const size = kind === KIND_DIR ? "0" : e.size!;
@@ -289,8 +290,10 @@ export function plan(input: PlanInput): SyncPlan {
 			// Local 无记录（被阻塞路径已在上面处理；此处防御）：保留 Remote 状态
 			continue;
 		}
-		const lChanged = !entriesEqual(b, l);
 		const rChanged = !entriesEqual(b, r);
+		const replaced = l.state === "active" && input.renameEvidence?.replaced?.has(p);
+		const lChanged = !entriesEqual(b, l) || (replaced && rChanged);
+		if (replaced && rChanged && !entriesEqual(l, r)) warnings.add(p);
 		if (!lChanged && !rChanged) continue; // 未变：无操作
 		if (lChanged && !rChanged) {
 			// 仅 Local 变：接受 Local

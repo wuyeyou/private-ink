@@ -200,6 +200,7 @@ export default class PrivateInkPlugin extends Plugin {
 
 		// 串行 Reconcile Session（唯一入口）
 		this.session = new ReconcileSession({
+			profileId: () => this.profile.id,
 			app: this.app,
 			getSettings: () => this.settings,
 			baseStore: this.baseStore,
@@ -321,6 +322,7 @@ export default class PrivateInkPlugin extends Plugin {
 			debugLog.warn("[Private Ink] 本地同步基线损坏");
 		}
 		await this.pendingStore.load();
+		await this.session.loadLocalChanges();
 		// ② 注册 vault 事件（只维护 dirty_paths + requestRun，spec §5）。
 		// 事件只注册一次；关闭自动同步时由 Session 门控 requestRun，不 unload/register（避免旧 EventRef 重复）
 		this.localHint.register();

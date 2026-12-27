@@ -85,7 +85,7 @@ export async function pair(baseUrl: string, code: string, email: string) {
 	return { settings, client, remote, store, auth };
 }
 
-export async function mount(root: string, account: Awaited<ReturnType<typeof pair>>, vaultId: string) {
+export async function mount(root: string, account: Awaited<ReturnType<typeof pair>>, vaultId: string, profileId = account.settings.deviceId) {
 	const { remote, settings } = account;
 	settings.vaultId = vaultId;
 	const { abs, plugin } = filesystem(join(root, settings.deviceId));
@@ -96,12 +96,13 @@ export async function mount(root: string, account: Awaited<ReturnType<typeof pai
 	let status: SyncStatus;
 	const warnings: string[][] = [];
 	const session = new ReconcileSession({
-		app: plugin.app, getSettings: () => settings, remote, localBuilder: new LocalSnapshotBuilder(),
+		profileId: () => profileId, app: plugin.app, getSettings: () => settings, remote, localBuilder: new LocalSnapshotBuilder(),
 		pluginDir, pluginId, caseInsensitive: false, baseStore, pendingStore,
 		isAutoSyncEnabled: () => false,
 		notifyRenameConflict: paths => { warnings.push([...paths]); },
 		onStatus: (s) => { status = s; },
 	});
+	await session.loadLocalChanges();
 	return {
 		...account, abs, vaultApi: plugin.app.vault, warnings, session, pendingStore, baseStore, status: () => status,
 		read: (path: string) => readFileSync(abs(path), "utf8"),

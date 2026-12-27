@@ -4,6 +4,7 @@
 // 运行期间的新文件事件进入下一轮 dirty 集合，不混入本轮已取得快照的计划。
 
 import type { ObservedFiles } from "./base-store";
+import { LocalChanges } from "./local-changes";
 import { App, Platform, TFolder, normalizePath } from "obsidian";
 
 import { openForLocal, remoteHash, sealForRemote, vaultKeys } from "../crypto/vault-key-store";
@@ -146,6 +147,7 @@ export interface SyncStatus {
 }
 
 export interface SessionDeps {
+	profileId?: () => string;
 	app: App;
 	getSettings: () => PluginSettings;
 	baseStore: BaseStore;
@@ -263,11 +265,13 @@ export class ReconcileSession {
 	/** 手动同步等待者：整段同步空闲（含续跑）时统一 resolve，供调用方给用户回执 */
 	private idleWaiters: Array<() => void> = [];
 	private applier: Applier;
+	private changes: LocalChanges;
 	/** 插件实例已卸载：在途轮次不再继续（卸载不会中断已启动的 Promise 链） */
 	private disposed = false;
 
 	constructor(deps: SessionDeps) {
 		this.deps = deps;
+		this.changes = new LocalChanges(deps.app, normalizePath(deps.pluginDir + "/sync-local-v1.json"), deps.profileId ?? (() => ""), () => deps.baseStore.getBase());
 		this.storageLimitExceeded = !!deps.initialStorageLimitExceeded;
 		this.applier = new Applier(deps.app, deps.remote, deps.pluginDir);
 	}
@@ -278,12 +282,17 @@ export class ReconcileSession {
 	 */
 	dispose(): void {
 		this.disposed = true;
+		this.changes.clear(true);
 		this.manualSegment = false;
 		this.pendingManualMessage = null;
 		this.clearDeferralTimer();
 		this.clearApplyRetryTimer();
 		this.deferredRacePaths.clear();
 		this.raceAttempts.clear();
+	}
+
+	async loadLocalChanges(): Promise<void> {
+		for (const path of await this.changes.load()) this.addDirty(path);
 	}
 
 	/** 唯一入口：dirty 提示 / 轮询发现 / 切前台 / 手动同步共用。
@@ -390,6 +399,7 @@ export class ReconcileSession {
 
 	/** 换绑仓库：清内存状态 */
 	reset(): void {
+		this.changes.clear();
 		this.clearProgress();
 		this.dirtyPaths.clear();
 		this.nextDirtyPaths.clear();
@@ -439,11 +449,13 @@ export class ReconcileSession {
 	}
 
 	addModified(path: string): void {
+		this.changes.observe(path, "modify");
 		this.modified.add(path);
 		this.addDirty(path);
 	}
 
 	addCreated(path: string): void {
+		this.changes.observe(path, "break");
 		this.created.add(path);
 		this.addDirty(path);
 	}
@@ -454,6 +466,7 @@ export class ReconcileSession {
 		if (isExternalPath(normalize(path))) return;
 		// 删除是终止性事件：竞态已无意义，立即解除暂缓让删除尽快传播
 		this.clearDeferral(path);
+		this.changes.observe(path, "break");
 		this.confirmedDeletePaths.add(path);
 		this.addDirty(path);
 	}
@@ -476,7 +489,11 @@ export class ReconcileSession {
 		this.clearDeferral(oldPath);
 		this.nextDirtyPaths.add(oldPath);
 		this.nextDirtyPaths.add(newPath);
-		this.renameHints.set(newPath, oldPath);
+		this.changes.observe(newPath, "break");
+		this.changes.observe(oldPath, "move", newPath);
+		const source = this.renameHints.get(oldPath) ?? oldPath;
+		this.renameHints.delete(oldPath);
+		this.renameHints.set(newPath, source);
 		// 旧路径的删除同样属于未同步改动：两条都记（一次 rename 在提示里算 2 项）
 		this.markPendingLocal(oldPath);
 		this.markPendingLocal(newPath);
@@ -592,7 +609,9 @@ export class ReconcileSession {
 	 * 只在真正跑完一轮的对账收尾点调用——未登录/未绑定的守卫返回、本轮放弃（本地文件已变）
 	 * 与 12015/12023 退避重试都不算同步过，不更新时间戳。
 	 */
-	private finishRound(): void {
+	private async finishRound(): Promise<void> {
+		this.changes.acknowledge(this.nextDirtyPaths, this.blockedPaths);
+		await this.changes.wait();
 		this.settlePendingLocal();
 		for (const paths of [this.modified, this.created, this.confirmedDeletePaths]) {
 			for (const path of paths) if (!this.nextDirtyPaths.has(path)) paths.delete(path);
@@ -1031,6 +1050,12 @@ export class ReconcileSession {
 		const modified = new Set(this.modified), created = new Set(this.created);
 		this.roundConfirmedDeletes = new Set(this.confirmedDeletePaths);
 		const renamed = this.suppressRenameHints ? new Map<string, string>() : new Map(this.renameHints);
+		const { edits, replaced, moves, possibleMoves } = this.changes.prepare(this.dirtyPaths, renamed, this.suppressRenameHints);
+		for (const path of replaced) {
+			created.add(path);
+			modified.delete(path);
+		}
+		for (const [to, from] of renamed) if (replaced.has(from) || replaced.has(to)) renamed.delete(to);
 		const observed: ObservedFiles = new Map();
 		const localRes = await localBuilder.refresh({
 			observed,
@@ -1050,6 +1075,16 @@ export class ReconcileSession {
 		});
 		this.dirtyScanned = true; // dirty 已落入 Local 快照：此后失败（容量超限、网络等）不再需要放回
 		const local = localRes.snapshot;
+		for (const [path, hash] of moves) {
+			const entry = local.entries[path];
+			if (entry?.content_hash !== hash || this.nextDirtyPaths.has(path)) {
+				renamed.delete(path);
+				if (entry?.state === "active") entry.file_id = newUUID();
+			}
+		}
+		for (const [path, hash] of edits) {
+			if (local.entries[path]?.content_hash === hash && !this.nextDirtyPaths.has(path)) modified.add(path);
+		}
 		this.blockedPaths = localRes.blockedPaths;
 		this.localBlockedDetails = localRes.blockedDetails;
 		this.plainHashes = localBuilder.getPlainHashes();
@@ -1081,7 +1116,7 @@ export class ReconcileSession {
 			(localRoot === base.base_root_hash || sameEntriesExcept(filter, local.entries, base.entries))
 		) {
 			if (observed.size) await baseStore.cacheObserved(observed, this.nextDirtyPaths);
-			this.finishRound(); // 无变化的空轮次也是一次完成的同步
+			await this.finishRound(); // 无变化的空轮次也是一次完成的同步
 			return;
 		}
 
@@ -1199,7 +1234,7 @@ export class ReconcileSession {
 			remoteOversizedPaths: this.oversizedRemotePaths,
 			remoteCleanupPaths,
 			confirmedDeletePaths: this.roundConfirmedDeletes,
-			renameEvidence: { modified, created, renamed },
+			renameEvidence: { modified, created, renamed, replaced, possibleMoves },
 			filter,
 		});
 		if (planResult.renameWarnings) this.deps.notifyRenameConflict?.(planResult.renameWarnings);
@@ -1309,7 +1344,7 @@ export class ReconcileSession {
 			} else if (planResult.target_root_hash !== head.rootHash) {
 				debugLog.warn("[pickpen] 目标树与远端 Head 不符，本轮不写 Base（避免落盘不自洽的基线）");
 			}
-			this.finishRound();
+			await this.finishRound();
 			return;
 		}
 
@@ -1550,7 +1585,7 @@ export class ReconcileSession {
 		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch, observed, dirty: this.nextDirtyPaths });
 		await pendingStore.clear();
 		await this.applier.cleanupTemp(this.tmpDir);
-		this.finishRound();
+		await this.finishRound();
 	}
 
 	private warnSkippedRename(actions: SyncPlan["apply_actions"], skipped: Set<string>): void {

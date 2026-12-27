@@ -1,4 +1,4 @@
-// 本地 dirty hint（spec §5/§9.2）：Obsidian Vault 事件只维护内存 dirty_paths 并
+// 本地 dirty hint（spec §5/§9.2）：Obsidian Vault 事件维护 dirty_paths 和本机未同步证据并
 // 请求运行 Session。事件不转换为 Change、不上传服务端、不写入操作队列或历史日志；
 // 事件按固定防抖窗口请求一次 Session；插件自己写盘产生的事件允许再次进入 dirty
 // 集合，由 mtime+size+content_hash 幂等消化（spec §9.2 自写抑制经 Session busy/dirty

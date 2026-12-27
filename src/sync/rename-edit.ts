@@ -4,6 +4,9 @@ import { KIND_FILE, type Entry, type Snapshot } from "./types";
 import type { PlanInput } from "./planner";
 
 export interface RenameEvidence {
+	replaced?: ReadonlySet<string>;
+	/** 即使当前内容已不匹配也可用于提示，不能参与身份继承。 */
+	possibleMoves?: ReadonlyMap<string, string>;
 	modified: ReadonlySet<string>;
 	created: ReadonlySet<string>;
 	renamed: ReadonlyMap<string, string>;
@@ -83,7 +86,9 @@ export function findRenameEdits(input: PlanInput, unavailable: (path: string) =>
 		const to = localMove ? lp : rp;
 		if (!to) {
 			// 无身份继承的“删除 + 新建”可能是丢失 rename 事件。普通删除仍按修改胜处理。
-			const possible = (localMove ? left : right).additions.get(b.content_hash);
+			const hint = localMove && events.possibleMoves?.get(from);
+			const possible = hint && file(local.entries[hint]) ? hint :
+				(localMove ? left : right).additions.get(b.content_hash);
 			if (possible || to === null) {
 				warnings.add(from);
 				if (possible) warnings.add(possible);
@@ -96,7 +101,7 @@ export function findRenameEdits(input: PlanInput, unavailable: (path: string) =>
 			moved.size !== b.size || base.entries[to] || other.entries[to] ||
 			from.toLowerCase() === to.toLowerCase() || !eligible(from) || !eligible(to) ||
 			(localMove ? events.renamed.get(to) !== from : !applyOnly && !events.modified.has(from))) {
-			if (applyOnly) continue;
+			if (applyOnly && !events.replaced?.has(from)) continue;
 			warnings.add(from);
 			warnings.add(to);
 			continue;
