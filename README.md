@@ -138,7 +138,7 @@ private-ink reset-key > /root/private-ink.key.new && mv /root/private-ink.key.ne
 
 ## 备份、校验和恢复
 
-每天服务器时间 03:30 生成 `/var/backups/private-ink/daily-日期`，保留约 14 天，SQLite 独立快照配不可变对象硬链接。每天校验完整性、当前根及全部引用对象。磁盘低于 1 GiB 会拒绝新快照。首次部署当天的快照可能是空库。**同盘快照无法防止整盘丢失。** 首次导入后及升级前应额外导出并保管离机副本。
+每天按服务器本地时间 03:30 生成 `/var/backups/private-ink/daily-日期`，保留约 14 天，SQLite 独立快照配不可变对象硬链接。每天校验完整性、当前根及全部引用对象。磁盘低于 1 GiB 会拒绝新快照。目录名使用服务器本地日期，同一天已有目录时跳过并记录日志。用 `systemctl list-timers ink-snapshot.timer` 核对下次触发时间，用 `journalctl -u ink-snapshot.service` 核对执行结果。首次部署当天的快照可能是空库。首次导入后检查快照对象并用 `INK_DIR=快照目录 private-ink verify` 校验，不要只看服务退出码。**同盘快照无法防止整盘丢失。** 首次导入后及升级前应额外导出并保管离机副本。
 
 ```sh
 # 在本机执行。每次使用新的目录名，确保服务器有完整复制所需空间。

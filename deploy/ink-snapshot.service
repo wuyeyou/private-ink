@@ -8,7 +8,8 @@ User=private-ink
 ExecStart=/bin/sh /opt/private-ink/snapshot.sh
 Nice=15
 IOSchedulingClass=idle
-ProtectSystem=strict
-ReadWritePaths=/var/backups/private-ink /var/lib/private-ink
+# Separate ReadWritePaths mounts would prevent hard links between the two directories.
+ProtectSystem=full
+ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
