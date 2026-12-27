@@ -9,12 +9,13 @@
 import { App, normalizePath, Plugin } from "obsidian";
 
 import { debugLog } from "../debug-log";
-import { vaultKeys } from "../crypto/vault-key-store";
+import { remoteHash, vaultKeys } from "../crypto/vault-key-store";
 import type { Entry, Snapshot } from "./types";
 
 export type BaseLoadResult = "ok" | "no-base" | "corrupt";
 
 export interface BaseSaveOptions {
+	onMismatch?: (path: string) => void;
 	/**
 	 * 本轮**没有**校验过磁盘内容的路径（被选择性同步排除、被阻塞等）。
 	 * 它们的 content_hash 来自远端/旧基线而非实测，绝不能记 local_*——否则下一轮快路径
@@ -170,19 +171,30 @@ export class BaseStore {
 			} catch {
 				// 视为不存在
 			}
-			if (stat) {
-				entries[path] = {
-					...rest,
-					local_mtime: String(stat.mtime),
-					local_size: String(stat.size),
-				};
-			} else {
-				entries[path] = rest;
+			entries[path] = rest;
+			if (!stat || !e.content_hash || opts.deferred?.(path)) continue;
+			// 不能把提交后的新 stat 贴到旧内容上。未变化的文件沿用原证明，其余只缓存读前
+			// stat 与实测内容一致的结果。读失败仍保留远端基线，下次审计必须重算。
+			const prev = this.base?.entries[path];
+			const mtime = String(stat.mtime), size = String(stat.size);
+			const verified = prev?.content_hash === e.content_hash && prev.local_mtime === mtime &&
+				prev.local_size === size && this.base?.key_epoch === snapshot.key_epoch;
+			if (!verified) {
+				try {
+					const bytes = await this.app.vault.adapter.readBinary(path);
+					if (bytes.byteLength !== stat.size || await remoteHash(bytes) !== e.content_hash) {
+						opts.onMismatch?.(path);
+						continue;
+					}
+				} catch {
+					continue;
+				}
 			}
+			if (!opts.deferred?.(path)) entries[path] = { ...rest, local_mtime: mtime, local_size: size };
 		}
 		const payload = JSON.stringify({ ...snapshot, entries });
-		this.base = { ...snapshot, entries };
 		await this.atomicWrite(payload);
+		this.base = { ...snapshot, entries };
 		this.dirty = false;
 	}
 

@@ -289,7 +289,7 @@ export class LocalSnapshotBuilder {
 			const be = base?.entries[path];
 			const stat = f.stat;
 			if (
-				!ctx.rehashAll &&
+				!ctx.rehashAll && !ctx.dirtyPaths?.has(path) &&
 				be &&
 				be.state === "active" &&
 				stat &&
@@ -311,7 +311,7 @@ export class LocalSnapshotBuilder {
 			}
 			const be = base?.entries[path];
 			if (
-				!ctx.rehashAll &&
+				!ctx.rehashAll && !ctx.dirtyPaths?.has(path) &&
 				be &&
 				be.state === "active" &&
 				be.local_mtime === String(stat.mtime) &&

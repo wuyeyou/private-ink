@@ -593,10 +593,13 @@ export class ReconcileSession {
 	 */
 	private finishRound(): void {
 		this.settlePendingLocal();
-		this.modified.clear();
-		this.created.clear();
+		for (const paths of [this.modified, this.created, this.confirmedDeletePaths]) {
+			for (const path of paths) if (!this.nextDirtyPaths.has(path)) paths.delete(path);
+		}
+		for (const [to, from] of this.renameHints) {
+			if (!this.nextDirtyPaths.has(to) && !this.nextDirtyPaths.has(from)) this.renameHints.delete(to);
+		}
 		this.raceAttempts.clear(); // 成功收尾证明不再是「持续改写」，计数从头开始
-		for (const path of this.roundConfirmedDeletes) this.confirmedDeletePaths.delete(path);
 		this.roundConfirmedDeletes.clear();
 		this.lastError = "";
 		this.lastSyncAt = Date.now();
@@ -1024,6 +1027,8 @@ export class ReconcileSession {
 
 		// 4. 消费本轮 dirty；按需完整审计，增量刷新 L。
 		const scanProgress = this.beginPhase("scanning");
+		const modified = new Set(this.modified), created = new Set(this.created);
+		this.roundConfirmedDeletes = new Set(this.confirmedDeletePaths);
 		const renamed = this.suppressRenameHints ? new Map<string, string>() : new Map(this.renameHints);
 		const localRes = await localBuilder.refresh({
 			onProgress: scanProgress,
@@ -1040,9 +1045,6 @@ export class ReconcileSession {
 			pathEncrypted: pathMode === PATH_MODE_ENCRYPTED,
 			yieldControl: createYieldControl(),
 		});
-		for (const [to, from] of renamed) {
-			if (this.renameHints.get(to) === from) this.renameHints.delete(to);
-		}
 		this.dirtyScanned = true; // dirty 已落入 Local 快照：此后失败（容量超限、网络等）不再需要放回
 		const local = localRes.snapshot;
 		this.blockedPaths = localRes.blockedPaths;
@@ -1171,7 +1173,7 @@ export class ReconcileSession {
 
 		// 7. 三方对账（§9.1 步骤 7）
 		this.beginPhase("planning");
-		this.roundConfirmedDeletes = new Set(this.confirmedDeletePaths);
+
 		// 上传竞态暂缓的路径与本地阻塞共用 blocked 语义：不 put 不 delete、目标树钉远端，
 		// 其他路径照常提交。planner 无需区分两者，展示层再给出各自原因。
 		const planBlockedPaths = [
@@ -1193,7 +1195,7 @@ export class ReconcileSession {
 			remoteOversizedPaths: this.oversizedRemotePaths,
 			remoteCleanupPaths,
 			confirmedDeletePaths: this.roundConfirmedDeletes,
-			renameEvidence: { modified: this.modified, created: this.created, renamed },
+			renameEvidence: { modified, created, renamed },
 			filter,
 		});
 		if (planResult.renameWarnings) this.deps.notifyRenameConflict?.(planResult.renameWarnings);
@@ -1276,7 +1278,8 @@ export class ReconcileSession {
 		const unverified = (path: string): boolean => blockedNow.has(path) || outOfScope(path);
 		// 竞态暂缓路径单独处理：不写 local_*，也不写 out_of_scope——解除暂缓后应作为普通本地修改上传，
 		// 而不是被 Bootstrap 判成冲突副本（见 BaseSaveOptions.deferred）
-		const deferred = (path: string): boolean => this.deferredRacePaths.has(path);
+		const deferred = (path: string): boolean => this.deferredRacePaths.has(path) || this.nextDirtyPaths.has(path);
+		const onMismatch = (path: string) => this.addDirty(path);
 
 		if (!hasWork) {
 			// L 与 R 已一致（或仅 blocked 差异）：确认 Base 收敛。
@@ -1298,7 +1301,7 @@ export class ReconcileSession {
 					base_root_hash: head.rootHash,
 					entries: planResult.target_entries,
 					path_mode: pathMode,
-				}, { unverified, outOfScope, deferred });
+				}, { unverified, outOfScope, deferred, onMismatch });
 			} else if (planResult.target_root_hash !== head.rootHash) {
 				debugLog.warn("[pickpen] 目标树与远端 Head 不符，本轮不写 Base（避免落盘不自洽的基线）");
 			}
@@ -1540,7 +1543,7 @@ export class ReconcileSession {
 			base_root_hash: commit.rootHash,
 			entries: planResult.target_entries,
 			path_mode: pathMode,
-		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred });
+		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch });
 		await pendingStore.clear();
 		await this.applier.cleanupTemp(this.tmpDir);
 		this.finishRound();
@@ -1810,6 +1813,8 @@ export class ReconcileSession {
 					entries: manifest.entries,
 					path_mode: pathMode,
 				}, {
+					deferred: path => this.nextDirtyPaths.has(path),
+					onMismatch: path => this.addDirty(path),
 					unverified: (path) =>
 						skippedPaths.has(path) ||
 						unlandablePaths.has(path) ||

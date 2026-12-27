@@ -743,3 +743,25 @@ it("does not relocate a confirmed replacement already synced at the old path", a
 	await b.sync();
 	await expectAmbiguous(a, b, { [oldPath]: edited, [newPath]: original });
 });
+
+it.each([false,true])("uploads edits made after commit across immediate restart (encrypted %s)", async encrypted => {
+	const { a,b,vault } = await baseline(encrypted ? "private note" : undefined);
+	b.write(oldPath,"first");
+	const send = b.remote.commitSnapshot.bind(b.remote);
+	vi.spyOn(b.remote,"commitSnapshot").mockImplementationOnce(async (...args) => {
+		const response = await send(...args);
+		b.write(oldPath,"second");
+		return response;
+	});
+	const clear = b.pendingStore.clear.bind(b.pendingStore);
+	vi.spyOn(b.pendingStore,"clear").mockImplementationOnce(async () => {
+		await clear();
+		b.session.dispose();
+	});
+	await b.session.requestManualRun();
+	const y = await mount(root,b,vault.vaultId);
+	await y.sync();
+	await a.sync();
+	expect(a.read(oldPath)).toBe("second");
+	expect(b.status()?.allSynced).toBe(false);
+});
