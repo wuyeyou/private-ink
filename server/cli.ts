@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { start } from "./index";
 import { open, reset } from "./auth";
-import { backup, collect, verify } from "./maintenance";
+import { backup, collect, usage, verify } from "./maintenance";
 async function main() {
 	process.umask(0o077);
 	const [command, arg] = process.argv.slice(2);
@@ -22,7 +22,14 @@ async function main() {
 		process.once("SIGTERM", () => void host.close());
 		return;
 	}
-	if (command === "verify") return verify(dir);
+	if (command === "usage") {
+		console.log(JSON.stringify(usage(dir)));
+		return;
+	}
+	if (command === "verify") {
+		console.log(JSON.stringify(await verify(dir)));
+		return;
+	}
 	const db = open(dir);
 	try {
 		switch (command) {
@@ -50,10 +57,13 @@ async function main() {
 				console.log(arg === "--apply" ? "removed" : "eligible", collect(db, dir, arg === "--apply"));
 				break;
 			case "snapshot":
-			case "backup":
+			case "backup": {
 				if (!arg) throw Error("Specify new backup directory");
-				await backup(db, dir, arg, command === "snapshot");
+				const start = performance.now();
+				const stats = await backup(db, dir, arg, command === "snapshot");
+				console.log(JSON.stringify({ command, ...stats, totalMs: Math.round(performance.now() - start) }));
 				break;
+			}
 			default:
 				throw Error(
 					"init | serve | devices | revoke ID | revoke-all | reset-key | verify | gc [--apply] | backup DIR",
@@ -64,6 +74,8 @@ async function main() {
 	}
 }
 main().catch((e) => {
-	console.error(e);
+	// Filesystem errors include paths and object hashes. Keep scheduled logs aggregate-only.
+	if (process.argv[2] === "snapshot") console.error("Snapshot failed", (e as NodeJS.ErrnoException).code ?? "verification or database error");
+	else console.error(e);
 	process.exitCode = 1;
 });

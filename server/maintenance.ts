@@ -2,6 +2,7 @@ import {
 	createReadStream,
 	readdirSync,
 	statSync,
+	statfsSync,
 	unlinkSync,
 	mkdirSync,
 	linkSync,
@@ -20,7 +21,37 @@ function referenced(db: DatabaseSync) {
 			.map((r) => String(r.hash)),
 	);
 }
+// Logical byte counts only. A historical object still in use belongs to current.
+export function usage(dir: string) {
+	const db = new DatabaseSync(join(dir, "ink.db"), { readOnly: true });
+	try {
+		db.exec("BEGIN");
+		const current = new Set(db.prepare("SELECT DISTINCT hash FROM entries WHERE hash<>''").all().map(r => String(r.hash)));
+		const refs = referenced(db);
+		const stats = { currentBytes: 0, historyOnlyBytes: 0, unreferencedBytes: 0,
+			objects: 0, missing: 0, temporaryFiles: 0, availableBytes: 0 };
+		for (const hash of readdirSync(join(dir, "objects"))) {
+			if (hash.endsWith(".part")) stats.temporaryFiles++;
+			if (!/^[a-f0-9]{64}$/.test(hash)) continue;
+			const file = statSync(join(dir, "objects", hash), { throwIfNoEntry: false });
+			if (!file?.isFile()) continue;
+			stats.objects++;
+			if (!refs.delete(hash)) stats.unreferencedBytes += file.size;
+			else if (current.has(hash)) stats.currentBytes += file.size;
+			else stats.historyOnlyBytes += file.size;
+		}
+		stats.missing = refs.size;
+		const disk = statfsSync(dir);
+		stats.availableBytes = disk.bavail * disk.bsize;
+		return stats;
+	} finally {
+		db.close();
+	}
+}
+
 export async function verify(dir: string) {
+	const start = performance.now();
+	let objects = 0, bytes = 0;
 	const db = new DatabaseSync(join(dir, "ink.db"), { readOnly: true });
 	try {
 		db.exec("BEGIN");
@@ -40,10 +71,14 @@ export async function verify(dir: string) {
 		for (const h of referenced(db)) {
 			if (!/^[a-f0-9]{64}$/.test(h)) throw Error("Invalid reference");
 			const sum = createHash("sha256");
-			for await (const chunk of createReadStream(join(dir, "objects", h)) as AsyncIterable<Buffer>)
+			for await (const chunk of createReadStream(join(dir, "objects", h)) as AsyncIterable<Buffer>) {
 				sum.update(chunk);
-			if (sum.digest("hex") !== h) throw Error("Corrupt object " + h);
+				bytes += chunk.length;
+			}
+			objects++;
+			if (sum.digest("hex") !== h) throw Error("Corrupt object");
 		}
+		return { objects, bytes, verifyMs: Math.round(performance.now() - start) };
 	} finally {
 		db.close();
 	}
@@ -61,7 +96,7 @@ export async function backup(db: DatabaseSync, dir: string, dest: string, link =
 	} finally {
 		snapshot.close();
 	}
-	await verify(dest);
+	return verify(dest);
 }
 export function collect(db: DatabaseSync, dir: string, apply: boolean) {
 	db.exec("BEGIN IMMEDIATE");

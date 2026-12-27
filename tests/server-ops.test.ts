@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync, writeFileSync, utimesSync, existsSync } from "node:fs";
 import { open, reset } from "../server/auth";
 import { start } from "../server/index";
-import { backup, verify, collect } from "../server/maintenance";
+import { backup, verify, collect, usage } from "../server/maintenance";
 import { pair, mount } from "./private-fixture";
 import { setPlatform, resetPlatform } from "./obsidian-stub";
 import { createRemoteVault } from "../src/vault-manager";
@@ -56,6 +56,7 @@ it("restores a live backup and keeps historical blobs while collecting old orpha
 		file = join(dir, "objects", orphan);
 	writeFileSync(file, "unused");
 	const db = open(dir);
+	expect(usage(dir)).toMatchObject({ currentBytes: 12, historyOnlyBytes: 3, unreferencedBytes: 6, missing: 0 });
 	expect(collect(db, dir, true)).toBe(0);
 	for (const h of [orphan, old.content_hash!]) utimesSync(join(dir, "objects", h), 1, 1);
 	expect(collect(db, dir, false)).toBe(1);
@@ -64,7 +65,8 @@ it("restores a live backup and keeps historical blobs while collecting old orpha
 	expect(existsSync(file)).toBe(false);
 	const dest = join(root, "restore");
 	await backup(db, dir, dest);
-	await backup(db, dir, join(root,"linked"),true);
+	const linked = join(root, "linked");
+	expect(await backup(db, dir, linked, true)).toMatchObject({ objects: 2, bytes: 15 });
 	db.close();
 	const restored = await start(dest, 0);
 	try {
@@ -77,6 +79,12 @@ it("restores a live backup and keeps historical blobs while collecting old orpha
 	} finally {
 		await restored.close();
 	}
+	writeFileSync(join(linked, "objects", old.content_hash!), "bad");
+	await expect(verify(dir)).rejects.toThrow("Corrupt object");
+	await expect(verify(linked)).rejects.toThrow("Corrupt object");
+	expect(await verify(dest)).toMatchObject({ objects: 2, bytes: 15 });
+	rmSync(join(dir, "objects", old.content_hash!));
+	expect(usage(dir).missing).toBe(1);
 	writeFileSync(join(dest, "objects", old.content_hash!), "bad");
 	await expect(verify(dest)).rejects.toThrow("Corrupt object");
 });
