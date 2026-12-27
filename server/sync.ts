@@ -1,7 +1,8 @@
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import type { ServiceImpl } from "@connectrpc/connect";
 import {
 	EntryKind, FileVersionState, SyncChangeAction, type SyncService,
@@ -11,6 +12,8 @@ import { buildTree, emptyRootHashHex, SCHEMA_VERSION, type Entry } from "../src/
 import { nfcPath, isExternalPath } from "../src/sync/path";
 import { BLOB_OVERHEAD_BYTES, E2EE_VERSION, KDF_ITERATIONS, KDF_PBKDF2 } from "../src/crypto/vault-crypto";
 import { PATH_ENC_MAGIC, PATH_ENC_VERSION, PATH_ENC_HEADER_BYTES, PATH_PAD_BLOCK } from "../src/crypto/path-crypto";
+
+const compress = promisify(gzip);
 
 type Fail = (code: number, message: string) => never;
 type Expected = { vaultId: bigint; expectedRevision: bigint; expectedRootHash: string };
@@ -190,6 +193,8 @@ function applyMutations(req: CommitSnapshotRequest, entries: Entries, pathMode: 
 export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint | undefined, fail: Fail, maxFileSizeBytes: bigint) {
 	db.exec(schema);
 	const vault = (id: bigint) => requireVault(db, id, fail);
+	// Keep at most one serialized manifest in compression. No cache survives completion.
+	let pending: { vaultId: bigint; revision: bigint; rootHash: string; bytes: Promise<Buffer> } | undefined;
 	const entries = (id: bigint) => readEntries(db, id);
 	const save = db.prepare("INSERT OR REPLACE INTO entries(vault,path,data) VALUES (?,?,?)");
 	function uniqueName(raw: string, id = 0n) {
@@ -282,18 +287,35 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 			return { vaultId, revision, rootHash, encrypted, keyVersion, pathEncryptionVersion, maxFileSizeBytes,
 				unchanged: req.knownRevision === revision && req.knownRootHash === rootHash };
 		},
-		getManifest(req) {
+		async getManifest(req) {
+			const { vaultId } = req;
 			const { revision, rootHash } = expected(db, req, fail);
-			const manifestJson = gzipSync(JSON.stringify({
-				schema_version: SCHEMA_VERSION, vault_id: String(req.vaultId), revision: String(revision),
-				root_hash: rootHash, entries: entries(req.vaultId),
+			while (pending) {
+				if (pending.vaultId === vaultId && pending.revision === revision && pending.rootHash === rootHash)
+					return { revision, rootHash, manifestJson: await pending.bytes };
+				await pending.bytes.catch(() => undefined);
+				expected(db, req, fail); // A different snapshot may have committed while waiting.
+			}
+			// Capture the rows and Head in the same synchronous turn, before yielding to zlib.
+			const bytes = compress(JSON.stringify({
+				schema_version: SCHEMA_VERSION, vault_id: String(vaultId), revision: String(revision),
+				root_hash: rootHash, entries: entries(vaultId),
 			}));
-			return { revision, rootHash, manifestJson };
+			pending = { vaultId, revision, rootHash, bytes };
+			try {
+				return { revision, rootHash, manifestJson: await bytes };
+			} finally {
+				pending = undefined;
+			}
 		},
 		async commitSnapshot(req) {
 			const { vaultId, targetRootHash, source, message, messageEncrypted } = req;
 			const v = expected(db, req, fail);
 			if (message.length > 2048 || (message && messageEncrypted !== v.encrypted)) fail(12020, "Invalid commit message");
+			// A pull-only acknowledgement has nothing to apply. The checked Head is
+			// authoritative here; no await separates its CAS check from this return.
+			if (!req.mutations.length && targetRootHash === v.rootHash)
+				return { revision: v.revision, rootHash: v.rootHash, changed: false };
 			const next = entries(vaultId);
 			const { touched, changes, owners } = applyMutations(req, next, v.pathEncryptionVersion, fail);
 			await verifyTree(next, !!v.pathEncryptionVersion, targetRootHash, fail);

@@ -32,8 +32,8 @@ function head() {
 	return { vaultId, expectedRevision: vault.revision, expectedRootHash: vault.rootHash };
 }
 
-function manifest(): Record<string, Entry> {
-	const reply = api.getManifest(create(GetManifestRequestSchema, head()));
+async function manifest(): Promise<Record<string, Entry>> {
+	const reply = await api.getManifest(create(GetManifestRequestSchema, head()));
 	return JSON.parse(gunzipSync(reply.manifestJson).toString()).entries;
 }
 
@@ -43,7 +43,7 @@ async function put(path: string, data: Uint8Array = sample, size = data.length) 
 	const contentHash = await sha256Hex(data);
 	blobs.set(contentHash, BigInt(data.length));
 	const entry: Entry = { state: "active", file_id: id, size: String(size), kind: 1, content_hash: contentHash };
-	const targetRootHash = await buildTree({ ...manifest(), [path]: entry }).rootHash;
+	const targetRootHash = await buildTree({ ...await manifest(), [path]: entry }).rootHash;
 	return create(CommitSnapshotRequestSchema, {
 		...head(), targetRootHash, mutations: [
 			{ op: { case: "put", value: { path, fileId: id, kind: 1, contentHash, size: BigInt(size) } } },
@@ -58,7 +58,7 @@ it("checks CAS again after async Merkle computation and rejects stale manifests 
 	expect(outcomes.filter(o => o.status === "fulfilled")).toHaveLength(1);
 	expect(outcomes.find(o => o.status === "rejected")?.reason.message).toContain("12015");
 	expect(head().expectedRevision).toBe(1n);
-	expect(() => api.getManifest(create(GetManifestRequestSchema, prior))).toThrow("12015");
+	await expect(api.getManifest(create(GetManifestRequestSchema, prior))).rejects.toThrow("12015");
 	expect(() => requireReference(db, create(GetBlobURLRequestSchema, prior), fail)).toThrow("12015");
 	const retry = requests.find(r => r.targetRootHash === head().expectedRootHash)!;
 	await expect(api.commitSnapshot(retry)).rejects.toThrow("12015");
@@ -73,11 +73,11 @@ it("aborts the entire commit on a late SQLite error and accepts a retry", async 
 	await expect(api.commitSnapshot(req)).rejects.toThrow("write failed");
 	expect(db.isTransaction).toBe(false);
 	expect(head().expectedRevision).toBe(0n);
-	expect(Object.keys(manifest())).toEqual([]);
+	expect(Object.keys(await manifest())).toEqual([]);
 	expect(api.listSyncHistory(create(ListSyncHistoryRequestSchema, { vaultId })).records).toEqual([]);
 	db.exec("DROP TRIGGER reject_history");
 	expect((await api.commitSnapshot(req)).changed).toBe(true);
-	expect(Object.keys(manifest())).toEqual(["__proto__"]);
+	expect(Object.keys(await manifest())).toEqual(["__proto__"]);
 });
 
 it("handles real SQLite SQLITE_FULL auto-rollback without advancing history or Head", async () => {
@@ -88,7 +88,7 @@ it("handles real SQLite SQLITE_FULL auto-rollback without advancing history or H
 	await expect(api.commitSnapshot(req)).rejects.toThrow(/database or disk is full/i);
 	expect(db.isTransaction).toBe(false);
 	expect(head().expectedRevision).toBe(0n);
-	expect(Object.keys(manifest())).toEqual([]);
+	expect(Object.keys(await manifest())).toEqual([]);
 	db.exec("PRAGMA max_page_count=10000; DROP TRIGGER fill");
 	expect((await api.commitSnapshot(req)).changed).toBe(true);
 });
@@ -126,13 +126,13 @@ it("keeps encrypted and prior plaintext history independent across path migratio
 	await expect(api.commitSnapshot(await put(path, bytes))).rejects.toThrow("12007");
 	await api.commitSnapshot(await put(path, bytes, sample.length));
 	const { key, encPath } = await (await PathCrypto.create(dek)).encode(path);
-	const targetRootHash = await buildTree({ [key]: { ...manifest()[path], enc_path: encPath } }, true).rootHash;
+	const targetRootHash = await buildTree({ [key]: { ...await (await manifest())[path], enc_path: encPath } }, true).rootHash;
 	const migration = create(EnableVaultPathEncryptionRequestSchema, { ...head(), targetRootHash });
 	await expect(api.enableVaultPathEncryption(migration)).rejects.toThrow("12028");
 	const full = create(EnableVaultPathEncryptionRequestSchema, { ...head(), targetRootHash,
 		rekeys: [{ oldPath: path, newPath: key, encPath, fileId: id }] });
 	expect((await api.enableVaultPathEncryption(full)).vault.pathEncryptionVersion).toBe(1);
-	expect(Object.keys(manifest())).toEqual([key]);
+	expect(Object.keys(await manifest())).toEqual([key]);
 	const hash = await sha256Hex(sample);
 	expect(() => requireReference(db, create(GetBlobURLRequestSchema, { ...head(), hash }), fail)).toThrow("12021");
 	requireReference(db, create(GetBlobURLRequestSchema, { vaultId, hash, historyFileId: id }), fail);
@@ -156,12 +156,12 @@ it("rejects commits in-flight during encryption enablement and enforces the exac
 	const inFlight = api.commitSnapshot(await put("a", plain));
 	api.enableVaultEncryption(create(EnableVaultEncryptionRequestSchema, { vaultId, keyParams: params }));
 	await expect(inFlight).rejects.toThrow("12015");
-	expect(Object.keys(manifest())).toHaveLength(0);
+	expect(Object.keys(await manifest())).toHaveLength(0);
 	const { bytes } = await sealBlob(dek, plain);
 	const request = await put("a", bytes, plain.length);
 	await expect(api.commitSnapshot({ ...request, message: "plaintext message" })).rejects.toThrow("12020");
 	expect((await api.commitSnapshot(request)).changed).toBe(true);
-	expect(manifest().a.size).toBe("1024");
+	expect((await manifest()).a.size).toBe("1024");
 });
 
 it("aborts migration if a concurrent password change occurs, then migrates tombstones and preserves old history", async () => {
@@ -182,9 +182,34 @@ it("aborts migration if a concurrent password change occurs, then migrates tombs
 	const inFlight = api.enableVaultPathEncryption(req);
 	api.updateVaultKey(create(UpdateVaultKeyRequestSchema, { vaultId, keyParams: newParams }));
 	await expect(inFlight).rejects.toThrow("12015");
-	expect(manifest().old).toEqual(tombstone);
+	expect((await manifest()).old).toEqual(tombstone);
 	expect((await api.enableVaultPathEncryption(req)).vault.pathEncryptionVersion).toBe(1);
-	expect(manifest()[key]).toEqual({ ...tombstone, enc_path: encPath });
+	expect((await manifest())[key]).toEqual({ ...tombstone, enc_path: encPath });
 	const hash = await sha256Hex(bytes);
 	requireReference(db, create(GetBlobURLRequestSchema, { vaultId, hash, historyFileId: id }), fail);
+});
+
+it("checks empty acknowledgements without scanning entries, and still validates nonempty requests", async () => {
+	const req = await put("a.md");
+	await api.commitSnapshot(req);
+	const same = create(CommitSnapshotRequestSchema, { ...head(), targetRootHash: head().expectedRootHash });
+	await expect(api.commitSnapshot({ ...same, message: "x".repeat(2049) })).rejects.toThrow("12020");
+	await expect(api.commitSnapshot({ ...same, expectedRevision: 0n })).rejects.toThrow("12015");
+	await expect(api.commitSnapshot({ ...same, targetRootHash: "wrong" })).rejects.toThrow("12018");
+	blobs.clear();
+	await expect(api.commitSnapshot({ ...same, mutations: req.mutations })).rejects.toThrow("12017");
+	db.exec("DROP TABLE entries"); // A full scan would fail here.
+	expect(await api.commitSnapshot(same)).toMatchObject({ changed: false, revision: 1n });
+});
+
+it("shares only in-flight compression of the same vault and revision", async () => {
+	const other = (await api.createVault(create(CreateVaultRequestSchema, { name: "other" }))).vault.vaultId;
+	const request = create(GetManifestRequestSchema, head());
+	const first = api.getManifest(request);
+	const second = api.getManifest(request);
+	const different = api.getManifest({ ...request, vaultId: other });
+	const [a, b, c] = await Promise.all([first, second, different]);
+	expect(a.manifestJson).toBe(b.manifestJson);
+	expect(JSON.parse(gunzipSync(c.manifestJson).toString()).vault_id).toBe(String(other));
+	expect((await api.getManifest(request)).manifestJson).not.toBe(a.manifestJson);
 });
