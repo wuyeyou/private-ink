@@ -2,7 +2,7 @@
 // - 位置不变：插件自身目录（.obsidian/plugins/<id>/），经 vault.adapter 读写
 // - device_id/schema_version/vault_id 三重校验；不匹配或损坏 → 安全 Bootstrap，
 //   绝不把空 Base 当成「远端全部删除」（spec §6.4）
-// - 写 Base 前对每个 active 条目重新 stat 记录实际落盘 mtime/size（远端下载文件
+// - 增量保存可沿用未涉及文件的已验证缓存，其余文件核对实际落盘 mtime/size（远端下载文件
 //   写盘后的 mtime 是下载时间，不能沿用旧值，否则下一轮快路径误判脏）
 // - 原子写：临时文件 + rename，防半写损坏
 
@@ -17,6 +17,8 @@ export type BaseLoadResult = "ok" | "no-base" | "corrupt";
 export type ObservedFiles = Map<string, { hash: string; mtime: number; size: number }>;
 
 export interface BaseSaveOptions {
+	/** 仅普通增量轮次可证明没有参与本轮读写的路径。 */
+	untouched?: (path: string) => boolean;
 	observed?: ObservedFiles;
 	dirty?: ReadonlySet<string>;
 	onMismatch?: (path: string) => void;
@@ -189,6 +191,18 @@ export class BaseStore {
 				entries[path] = rest;
 				continue;
 			}
+			// 只沿用旧证明，不把当前未经核验的 stat 配给旧哈希。外部漏报仍由完整审计发现。
+			const prev = this.base?.entries[path];
+			const observed = opts.observed?.get(path);
+			if (!observed && opts.untouched?.(path) && !this.needsStatAudit &&
+				this.base?.key_epoch === snapshot.key_epoch && this.base?.device_id === snapshot.device_id &&
+				this.base?.vault_id === snapshot.vault_id && this.base?.path_mode === snapshot.path_mode &&
+				prev?.state === "active" && !prev.out_of_scope && prev.file_id && prev.file_id === e.file_id &&
+				prev.content_hash && prev.content_hash === e.content_hash && prev.size === e.size &&
+				prev.local_mtime && prev.local_size === e.size) {
+				entries[path] = { ...rest, local_mtime: prev.local_mtime, local_size: prev.local_size };
+				continue;
+			}
 			let stat: { mtime: number; size: number } | null = null;
 			try {
 				stat = await this.app.vault.adapter.stat(path);
@@ -199,14 +213,14 @@ export class BaseStore {
 			if (!stat || !e.content_hash || opts.dirty?.has(path)) continue;
 			// 不能把提交后的新 stat 贴到旧内容上。未变化的文件沿用原证明，其余只缓存读前
 			// stat 与实测内容一致的结果。读失败仍保留远端基线，下次审计必须重算。
-			const prev = this.base?.entries[path];
 			const mtime = String(stat.mtime), size = String(stat.size);
 			if (e.size !== size) {
 				opts.onMismatch?.(path);
 				continue;
 			}
-			const observed = opts.observed?.get(path);
-			const verified = observed ? observed.hash === e.content_hash && observed.mtime === stat.mtime &&
+			// 同时间戳、同长度的覆盖无法由 stat 区分，保留提交后的内容复验。
+			const ambiguous = prev?.local_mtime === mtime && prev.local_size === size && prev.content_hash !== e.content_hash;
+			const verified = observed ? !ambiguous && observed.hash === e.content_hash && observed.mtime === stat.mtime &&
 				observed.size === stat.size : !this.needsStatAudit && prev?.content_hash === e.content_hash &&
 				prev.local_mtime === mtime && prev.local_size === size && this.base?.key_epoch === snapshot.key_epoch;
 			if (!verified) {

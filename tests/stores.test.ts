@@ -68,6 +68,24 @@ function baseSnapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 }
 
 describe("BaseStore", () => {
+	it("复用扫描证明，属性变化或读取失败时不缓存未经验证的元数据", async () => {
+		const m = mockAdapter();
+		const store = new BaseStore(mockPlugin(m.adapter), "dev-1");
+		const observed = new Map([["a.md", { hash: diskHash, size: 123, mtime: 1700000000000 }]]);
+		let reads = 0;
+		m.adapter.readBinary = async () => { reads++; throw Error("read failed"); };
+		await store.saveBase(baseSnapshot(), { observed });
+		expect(reads).toBe(0);
+		expect(store.getBase()?.entries["a.md"].local_size).toBe("123");
+		m.adapter.stat = async () => ({ mtime: 1700000000001, size: 123 });
+		await store.saveBase(baseSnapshot(), { observed });
+		expect(reads).toBe(1);
+		expect(store.getBase()?.entries["a.md"].local_mtime).toBeUndefined();
+		m.adapter.stat = async () => { throw Error("stat failed"); };
+		await store.saveBase(baseSnapshot(), { observed });
+		expect(store.getBase()?.entries["a.md"].local_size).toBeUndefined();
+	});
+
 	it("损坏/device 不匹配 → corrupt（安全 Bootstrap，不把空 Base 当远端全删）", async () => {
 		const m = mockAdapter({ ".obsidian/plugins/pickpen/sync-base.json": `{"deviceId":"other"}` });
 		const store = new BaseStore(mockPlugin(m.adapter), "dev-1");

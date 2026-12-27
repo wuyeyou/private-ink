@@ -531,13 +531,7 @@ export class LocalSnapshotBuilder {
 					continue;
 				}
 				try {
-					const content = await ctx.vault.adapter.readBinary(np);
-					entries[np] = {
-						state: "active",
-						content_hash: await this.addressHash(content),
-						size: String(content.byteLength),
-						file_id: this.fileIDFor(np, ctx),
-					};
+					entries[np] = await this.readDirtyFile(ctx, np, stat);
 				} catch {
 					blocked.push({ path: np, reason: "read_failed" });
 				}
@@ -559,6 +553,15 @@ export class LocalSnapshotBuilder {
 		return blocked;
 	}
 
+	private async readDirtyFile(ctx: LocalScanContext, path: string, stat?: { mtime: number; size: number }): Promise<Entry> {
+		// TFile.stat 可能在等待期间被修改，读取前先复制数值。
+		const mtime = stat?.mtime, size = stat?.size;
+		const content = await ctx.vault.adapter.readBinary(path);
+		const hash = await this.addressHash(content);
+		if (mtime !== undefined && size === content.byteLength) ctx.observed?.set(path, { hash, mtime, size });
+		return { state: "active", content_hash: hash, size: String(content.byteLength), file_id: this.fileIDFor(path, ctx) };
+	}
+
 	/**
 	 * 刷新单个配置文件（dirty 增量与配置 sweep 共用）：配置目录不在 vault 索引里，
 	 * 存在性与内容只能走 adapter。超限 → 跳过（不 blocked）；读失败 → 保留原状态，下一轮重试。
@@ -573,11 +576,11 @@ export class LocalSnapshotBuilder {
 			debugLog.warn(`[pickpen] 配置文件路径无法加密，跳过：${path}`);
 			return;
 		}
-		let stat: { size: number } | null = null;
+		let stat: { size: number; mtime: number } | null = null;
 		try {
 			stat = await ctx.vault.adapter.stat(path);
 		} catch {
-			stat = null;
+			return; // 属性查询异常不能作为配置文件已删除的依据
 		}
 		if (!stat) {
 			// 磁盘上确实没有：Base/当前有该路径 → 真实删除（配置文件由应用自身写入，不来自 vault 事件）
@@ -590,13 +593,7 @@ export class LocalSnapshotBuilder {
 			return;
 		}
 		try {
-			const content = await ctx.vault.adapter.readBinary(path);
-			entries[path] = {
-				state: "active",
-				content_hash: await this.addressHash(content),
-				size: String(content.byteLength),
-				file_id: this.fileIDFor(path, ctx),
-			};
+			entries[path] = await this.readDirtyFile(ctx, path, stat);
 		} catch (err) {
 			debugLog.warn(`[pickpen] 读取配置文件失败，保留原状态：${path}（${String(err)}）`);
 		}

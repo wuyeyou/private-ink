@@ -943,3 +943,47 @@ it("revalidates the moved file after restart and rejects a changed destination",
 		expect(d.read(newPath)).toBe("unrelated");
 	}
 });
+
+it.each([false, true])("incremental save only probes touched notes and preserves audit fallback (encrypted %s)", async encrypted => {
+	const { a, b } = await devices(encrypted ? "incremental" : undefined);
+	a.write("one.md", "initial");
+	a.write("two.md", "initial");
+	await a.sync();
+	const adapter = a.vaultApi.adapter;
+	const stat = vi.spyOn(adapter, "stat");
+	const read = vi.spyOn(adapter, "readBinary");
+	a.write("one.md", "updated content");
+	writeFileSync(a.abs("two.md"), "external change without event");
+	a.session.requestRun({ bypassAutoGate: true });
+	await a.session.waitIdle();
+	expect(a.status().allSynced).toBe(true);
+	expect(stat).toHaveBeenCalledWith("one.md");
+	expect(stat).not.toHaveBeenCalledWith("two.md");
+	expect(read).not.toHaveBeenCalledWith("two.md");
+	expect(a.baseStore.getBase()?.entries["two.md"].local_size).toBe("7");
+	await a.sync();
+	await b.sync();
+	expect(b.read("one.md")).toBe("updated content");
+	expect(b.read("two.md")).toBe("external change without event");
+});
+
+it("incremental observation cannot mask a later same-stat edit after commit", async () => {
+	const { a, b } = await baseline();
+	const date = new Date(1700000000000);
+	a.write(oldPath, "α");
+	utimesSync(a.abs(oldPath), date, date);
+	await a.sync();
+	a.write(oldPath, "β");
+	utimesSync(a.abs(oldPath), date, date);
+	const send = a.remote.commitSnapshot.bind(a.remote);
+	vi.spyOn(a.remote, "commitSnapshot").mockImplementationOnce(async args => {
+		const response = await send(args);
+		writeFileSync(a.abs(oldPath), "γ");
+		utimesSync(a.abs(oldPath), date, date);
+		return response;
+	});
+	a.session.requestRun({ bypassAutoGate: true });
+	await a.session.waitIdle();
+	await b.sync();
+	expect(b.read(oldPath)).toBe("γ");
+});

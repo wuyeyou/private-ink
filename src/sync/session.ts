@@ -1319,6 +1319,11 @@ export class ReconcileSession {
 		// 而不是被 Bootstrap 判成冲突副本（见 BaseSaveOptions.deferred）
 		const deferred = (path: string): boolean => this.deferredRacePaths.has(path);
 		const onMismatch = (path: string) => this.addDirty(path);
+		const touched = new Set(this.dirtyPaths);
+		for (const action of [...planResult.apply_actions, ...planResult.conflict_copies, ...planResult.puts]) {
+			touched.add(action.path);
+		}
+		const untouched = (path: string) => !forceAudit && !rehashAll && !touched.has(path) && !filter.isConfigPath(path);
 
 		if (!hasWork) {
 			// L 与 R 已一致（或仅 blocked 差异）：确认 Base 收敛。
@@ -1340,7 +1345,7 @@ export class ReconcileSession {
 					base_root_hash: head.rootHash,
 					entries: planResult.target_entries,
 					path_mode: pathMode,
-				}, { unverified, outOfScope, deferred, onMismatch, observed, dirty: this.nextDirtyPaths });
+				}, { unverified, outOfScope, deferred, onMismatch, observed, untouched, dirty: this.nextDirtyPaths });
 			} else if (planResult.target_root_hash !== head.rootHash) {
 				debugLog.warn("[pickpen] 目标树与远端 Head 不符，本轮不写 Base（避免落盘不自洽的基线）");
 			}
@@ -1571,7 +1576,7 @@ export class ReconcileSession {
 			this.deps.notifyConfigReload?.();
 		}
 
-		// 14. 原子写新 Base（saveBase 内部重新 stat 记录实际落盘 mtime/size）→ 清 pending（§9.1 步骤 13/14）。
+		// 14. 原子写新 Base（仅复用可信的未变更条目）→ 清 pending（§9.1 步骤 13/14）。
 		// 被跳过的路径（用户期间改过）不算已校验：它们的 local_* 由下一轮 dirty 刷新补齐
 		const skippedSet = new Set(skipped);
 		await baseStore.saveBase({
@@ -1582,7 +1587,7 @@ export class ReconcileSession {
 			base_root_hash: commit.rootHash,
 			entries: planResult.target_entries,
 			path_mode: pathMode,
-		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch, observed, dirty: this.nextDirtyPaths });
+		}, { unverified: (path) => skippedSet.has(path) || unverified(path), outOfScope, deferred, onMismatch, observed, untouched, dirty: this.nextDirtyPaths });
 		await pendingStore.clear();
 		await this.applier.cleanupTemp(this.tmpDir);
 		await this.finishRound();
