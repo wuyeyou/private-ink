@@ -709,10 +709,10 @@ class HistoryModal extends Modal {
 		this.renderDesktopActions(v);
 	}
 
-	// previewErrorText 历史内容读取失败文案（12021 = 超保留期已清理）
+	// previewErrorText 历史内容读取失败文案（12021 = 未找到历史引用）
 	private previewErrorText(err: unknown): string {
 		if (isBlobNotReferenced(err)) {
-			return "该版本内容已超过 30 天保留期被清理，无法读取";
+			return "未找到该版本的内容引用，无法读取";
 		}
 		const e = err as { rawMessage?: string };
 		return e.rawMessage ?? String(err);

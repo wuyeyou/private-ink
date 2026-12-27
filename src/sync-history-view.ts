@@ -942,7 +942,7 @@ class SyncHistoryModal extends Modal {
 	}
 
 	private restoreErrorText(err: unknown): string {
-		if (isBlobNotReferenced(err)) return "该内容已超过保留期或不可读取";
+		if (isBlobNotReferenced(err)) return "未找到该内容的历史引用";
 		const e = err as { rawMessage?: string };
 		return e.rawMessage ?? String(err);
 	}
@@ -954,7 +954,7 @@ class SyncHistoryModal extends Modal {
 	}
 
 	private previewErrorText(err: unknown): string {
-		if (isBlobNotReferenced(err)) return "该变更内容已超过保留期或不可读取";
+		if (isBlobNotReferenced(err)) return "未找到该变更内容的历史引用";
 		const e = err as { rawMessage?: string };
 		return e.rawMessage ?? String(err);
 	}

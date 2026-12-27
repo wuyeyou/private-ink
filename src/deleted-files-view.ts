@@ -1,6 +1,5 @@
 // 已删除的文件（specs/sync/spec.md 需求 3）：列表 + 预览删除前内容 + 恢复到原路径。
 // 数据源是服务端的删除记录（同一路径多次「删除 → 重建 → 再删除」各自独立成条，重命名不出现）；
-// 列表只含保留期内的记录，与版本历史同一口径。
 // 目录条目不提供预览与恢复（空目录没有内容可恢复）；加密仓库的列表本身无需解锁，
 // 只有预览与恢复会要求先解锁。路径加密（v2）仓库例外：路径本身是密文，列表也需要先解锁。
 // 列表/预览沿用版本历史弹窗的样式类与「桌面双栏 / 移动端两级页」结构（结构一致，不再写一套视觉规则）。
@@ -19,28 +18,30 @@ import { currentLocalPlatform } from "./sync/local-platform";
 import { createSyncFilter } from "./sync/selective";
 import { writeLocalFile } from "./sync/vault-io";
 import { captureOpenViews, refreshOpenViews } from "./view-sync";
-import type { DeletedFile, FileVersionInfo } from "./gen/proto/sync/sync.ext_pb";
+import { FileVersionState, type DeletedFile, type FileVersionInfo } from "./gen/proto/sync/sync.ext_pb";
 
 const PAGE_SIZE = 50;
-/** 单条删除记录的内容定位：同 file_id 的历史版本一页足够（删除事件必在保留期内） */
-const VERSION_LOOKUP_SIZE = 50;
+// The server orders changes by descending id. A deletion can be older than the first page.
+export function pickDeletedVersion(versions: FileVersionInfo[], revision: bigint, deletedAt: bigint): FileVersionInfo | null {
+	return versions.find(v => v.revision === revision && v.createdAt === deletedAt &&
+		v.state === FileVersionState.FILE_VERSION_DELETED) ?? null;
+}
 
-/**
- * 从某 file_id 的历史版本里挑出「这条删除记录」对应的那一版。
- * 不能直接取最新一条：同一路径「删除 → 重建 → 再改」时，最新版本晚于删除事件，会预览到错内容。
- * 优先精确匹配 (revision, createdAt === deletedAt)，否则取不晚于删除时刻的最新一条。
- */
-export function pickDeletedVersion(
-	versions: FileVersionInfo[],
-	revision: bigint,
-	deletedAt: bigint,
-): FileVersionInfo | null {
-	if (versions.length === 0) return null;
-	const exact = versions.find((v) => v.revision === revision && v.createdAt === deletedAt);
-	if (exact) return exact;
-	// 版本列表按 created_at 倒序：不晚于删除时刻的第一条即所需版本
-	const notLater = versions.find((v) => v.createdAt <= deletedAt);
-	return notLater ?? versions[versions.length - 1] ?? null;
+export async function findDeletedVersion(
+	file: Pick<DeletedFile, "fileId" | "revision" | "deletedAt">,
+	load: (token: string) => Promise<{ versions: FileVersionInfo[]; hasMore: boolean; nextPageToken: string }>,
+	isCurrent: () => boolean,
+): Promise<FileVersionInfo | null> {
+	let token = "";
+	while (isCurrent()) {
+		const page = await load(token);
+		const match = pickDeletedVersion(page.versions, file.revision, file.deletedAt);
+		if (match) return match.fileId === file.fileId ? match : null;
+		if (!page.hasMore || !page.nextPageToken || page.nextPageToken === token ||
+			page.versions.some(v => v.revision < file.revision)) break;
+		token = page.nextPageToken;
+	}
+	return null;
 }
 
 /** installDeletedFilesFeature 注册命令面板入口「查看已删除的文件」 */
@@ -139,7 +140,7 @@ class DeletedFilesModal extends Modal {
 					this.pageToken = "";
 					void this.loadFiles(true);
 				});
-			contentEl.createDiv({ cls: "pickpen-history-path", text: "删除时间倒序；仅含保留期内的记录" });
+			contentEl.createDiv({ cls: "pickpen-history-path", text: "按删除时间倒序排列" });
 			this.mainEl = contentEl.createDiv({ cls: "pickpen-history-split" });
 			const listPane = this.mainEl.createDiv({ cls: "pickpen-history-list-pane" });
 			this.listEl = listPane.createDiv({ cls: "pickpen-history-list" });
@@ -329,8 +330,9 @@ class DeletedFilesModal extends Modal {
 
 		let version: FileVersionInfo | null;
 		try {
-			const resp = await this.plugin.remote.listFileVersions(file.fileId, VERSION_LOOKUP_SIZE, "");
-			version = pickDeletedVersion(resp.versions, file.revision, file.deletedAt);
+			version = await findDeletedVersion(file,
+				token => this.plugin.remote.listFileVersions(file.fileId, PAGE_SIZE, token),
+				() => this.isCurrent(file, generation));
 		} catch (err) {
 			if (!this.isCurrent(file, generation)) return;
 			this.previewBodyEl.empty();
@@ -341,7 +343,7 @@ class DeletedFilesModal extends Modal {
 		if (!version || !version.contentHash) {
 			// 目录条目（历史版本内容哈希为空串）：只展示路径，不提供预览，也不给恢复入口
 			this.previewBodyEl.empty();
-			this.previewBodyEl.createDiv({ cls: "pickpen-vault-message", text: "该条目是目录，不支持预览与恢复" });
+			this.previewBodyEl.createDiv({ cls: "pickpen-vault-message", text: "未找到对应的删除版本，无法预览或恢复" });
 			this.actionRowEl.empty();
 			this.restoreButton = null;
 			return;
@@ -520,7 +522,7 @@ class DeletedFilesModal extends Modal {
 		return filter.isExcluded(path);
 	}
 
-	/** 内容读取失败文案（版本已被保留期裁剪、仓库未解锁等） */
+	/** 内容读取失败文案（仓库未解锁等） */
 	private errorText(err: unknown): string {
 		const e = err as { rawMessage?: string };
 		return e.rawMessage ?? String(err);

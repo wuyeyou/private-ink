@@ -2,7 +2,7 @@
 // 关键回归：同一路径「删除 → 重建 → 再改」时，直接取最新版本会预览到错内容。
 import { describe, expect, it } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { pickDeletedVersion } from "../src/deleted-files-view";
+import { findDeletedVersion, pickDeletedVersion } from "../src/deleted-files-view";
 import { FileVersionInfoSchema, FileVersionState } from "../src/gen/proto/sync/sync.ext_pb";
 
 function version(args: {
@@ -42,19 +42,35 @@ describe("pickDeletedVersion", () => {
 		expect(picked?.contentHash).toBe("h");
 	});
 
-	it("无精确匹配时取不晚于删除时刻的最新一条", () => {
+	it("无精确匹配时拒绝恢复相邻版本", () => {
 		const near = version({ revision: 4n, createdAt: 250n });
 		const versions = [version({ revision: 9n, createdAt: 900n }), near, version({ revision: 1n, createdAt: 10n })];
-		expect(pickDeletedVersion(versions, 5n, 300n)).toBe(near);
+		expect(pickDeletedVersion(versions, 5n, 300n)).toBeNull();
 	});
 
-	it("全部版本都晚于删除时刻时回退到最旧一条（保留期边界）", () => {
+	it("全部版本都晚于删除时刻时不猜测", () => {
 		const oldest = version({ revision: 1n, createdAt: 800n });
 		const versions = [version({ revision: 3n, createdAt: 900n }), oldest];
-		expect(pickDeletedVersion(versions, 2n, 100n)).toBe(oldest);
+		expect(pickDeletedVersion(versions, 2n, 100n)).toBeNull();
 	});
 
 	it("空列表返回 null", () => {
 		expect(pickDeletedVersion([], 1n, 1n)).toBeNull();
 	});
+});
+
+it("paginates to the exact deletion, rejects other identities and stops on selection change", async () => {
+	const target = version({ revision: 1n, createdAt: 10n, state: FileVersionState.FILE_VERSION_DELETED });
+	const file = { fileId: target.fileId, revision: 1n, deletedAt: 10n };
+	const newer = Array.from({ length: 50 }, (_, i) => version({ revision: BigInt(51 - i), createdAt: 11n }));
+	const load = async (token: string) => ({ versions: token ? [target] : newer, hasMore: !token, nextPageToken: token ? "" : "2" });
+	expect(await findDeletedVersion(file, load, () => true)).toBe(target);
+	expect(await findDeletedVersion({ ...file, fileId: "other" }, load, () => true)).toBeNull();
+	let selected = true;
+	expect(await findDeletedVersion(file, async token => {
+		expect(token).toBe("");
+		selected = false;
+		return load(token);
+	}, () => selected)).toBeNull();
+	expect(pickDeletedVersion([version({ revision: 1n, createdAt: 10n })], 1n, 10n)).toBeNull();
 });
