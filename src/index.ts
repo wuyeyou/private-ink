@@ -558,16 +558,21 @@ export default class PrivateInkPlugin extends Plugin {
 		const observer = new MutationObserver((mutations) => {
 			const menuItems = new Set<HTMLElement>();
 			for (const mutation of mutations) {
+				// 抽屉挂载位置随版本变化，保留 body 监听，但跳过编辑器内部重绘和纯移除。
+				if (!mutation.addedNodes.length || (mutation.target.instanceOf(HTMLElement) &&
+					mutation.target.closest(".cm-content"))) continue;
 				for (const added of mutation.addedNodes) {
 					if (!added.instanceOf(HTMLElement)) continue;
 					const containingItem = added.matches(".menu-item")
 						? added
 						: added.closest<HTMLElement>(".menu-item");
 					if (containingItem) menuItems.add(containingItem);
-					for (const item of added.querySelectorAll<HTMLElement>(".menu-item")) menuItems.add(item);
+					if (added.childElementCount) {
+						for (const item of added.querySelectorAll<HTMLElement>(".menu-item")) menuItems.add(item);
+					}
 				}
 			}
-			this.updateMobileRibbonMenu(syncState.storageLimitExceeded, menuItems);
+			if (menuItems.size) this.updateMobileRibbonMenu(syncState.storageLimitExceeded, menuItems);
 		});
 		observer.observe(document.body, { childList: true, subtree: true });
 		this.register(() => observer.disconnect());
