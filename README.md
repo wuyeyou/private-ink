@@ -30,7 +30,7 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 
 ### 手动安装
 
-下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.2.3.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
+下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.2.4.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
 
 ## 部署服务端
 
@@ -41,14 +41,14 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 在安装了 Git、Node.js 24、npm 和 Python 3 的电脑上执行。部署脚本还需 Bash、SSH、SCP 和 tar。
 
 ```sh
-git clone --branch 0.2.3 https://github.com/wuyeyou/private-ink.git
+git clone --branch 0.2.4 https://github.com/wuyeyou/private-ink.git
 cd private-ink
 npm ci
 npm run build:server
 npm run package
 ```
 
-输出为 `dist/ink.cjs` 和 `dist/private-ink-0.2.3.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
+输出为 `dist/ink.cjs` 和 `dist/private-ink-0.2.4.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
 
 ### 仅本机试用
 
@@ -133,13 +133,33 @@ private-ink reset-key > /root/private-ink.key.new && mv /root/private-ink.key.ne
 
 ## 升级
 
-先让各端完成同步，分别备份并暂停同步。阅读目标版本发行说明。手动更新仅覆盖发行文件，保留插件配置和本地同步状态。0.2.1 和 0.2.2 可直接覆盖升级到 0.2.3，无需重新配对、绑定或迁移服务端数据库。仅遇到 0.2.2 之前的未验证基线时，首次同步会重新核对旧基线，包括同步范围内符合大小限制的附件，大库请预留时间。之后未变化且已验证的文件继续走快速扫描。更换服务器前应先保存所有本地改动，新地址将建立独立设备身份。
+先让各端完成同步，分别备份并暂停同步。阅读目标版本发行说明。手动更新仅覆盖发行文件，保留插件配置和本地同步状态。0.2.1 至 0.2.3 可直接覆盖升级到 0.2.4，无需重新配对、绑定或迁移服务端数据库。仅遇到 0.2.2 之前的未验证基线时，首次同步会重新核对旧基线，包括同步范围内符合大小限制的附件，大库请预留时间。之后未变化且已验证的文件继续走快速扫描。更换服务器前应先保存所有本地改动，新地址将建立独立设备身份。
 
 服务端升级前先导出离机备份。切换到目标发行标签的源码，执行 `npm ci` 并重新运行 `./deploy/install.sh root@sync.example.org`。脚本会重启服务，保留现有数据库、授权和 HTTPS 配置。检查 `systemctl status private-ink` 与 `private-ink verify` 后恢复客户端同步。
 
+0.2.4 的插件与旧服务端可分开升级。更新服务端才能使用接收确认优化、异步清单压缩和下列维护统计。BRAT 只更新插件。
+
+## 容量检查
+
+在服务端运行 `private-ink usage`。手动检查会只读遍历对象目录和数据库引用，不读取正文，不删除数据。输出为 JSON。
+
+| 字段 | 含义 |
+|---|---|
+| currentBytes | 当前清单引用的唯一对象字节数，包括历史仍在使用的相同对象 |
+| historyOnlyBytes | 仅历史记录引用的唯一对象字节数 |
+| unreferencedBytes | 未被引用的对象字节数，可能包含刚上传但尚未提交的内容 |
+| objects / missing / temporaryFiles | 已存对象数量、缺失的引用对象数、临时上传文件数 |
+| availableBytes | 文件系统可用空间 |
+
+上述对象大小按逻辑字节计，不含数据库、目录和文件系统分配开销。用 `df -h /var/lib/private-ink` 查看剩余空间，运行一次 `du -sh /var/lib/private-ink /var/backups/private-ink` 避免重复计算同盘硬链接。同步和 GC 期间的统计可能变化。如果 missing 非零，暂停维护，复查并运行完整校验。不要手动删除对象或 WAL。
+
+默认保留全部在线历史。删除单个文件不会回收其历史正文，反复修改大附件会积累完整版本。删除整个云端仓库会同时删除该库在线历史。建议每月检查增长趋势，提前为快照和导出留足空间。
+
 ## 备份、校验和恢复
 
-每天按服务器本地时间 03:30 生成 `/var/backups/private-ink/daily-日期`，保留约 14 天，SQLite 独立快照配不可变对象硬链接。每天校验完整性、当前根及全部引用对象。磁盘低于 1 GiB 会拒绝新快照。目录名使用服务器本地日期，同一天已有目录时跳过并记录日志。用 `systemctl list-timers ink-snapshot.timer` 核对下次触发时间，用 `journalctl -u ink-snapshot.service` 核对执行结果。首次部署当天的快照可能是空库。首次导入后检查快照对象并用 `INK_DIR=快照目录 private-ink verify` 校验，不要只看服务退出码。**同盘快照无法防止整盘丢失。** 首次导入后及升级前应额外导出并保管离机副本。
+`private-ink verify` 成功后输出校验的唯一对象数 objects、实际读取的字节数 bytes 和耗时 verifyMs。snapshot 与 backup 还输出包含校验的总耗时 totalMs，单位均为毫秒。定时日志会区分生成、跳过和失败阶段。若出现失败，检查剩余空间和上次成功时间，确认没有正在运行的任务后检查残留的 `.creating-*` 目录。只有发布成功的 daily 目录参与轮换。保留失败现场供排查。
+
+每天按服务器本地时间 03:30 生成 `/var/backups/private-ink/daily-日期`，保留约 14 天，SQLite 独立快照配不可变对象硬链接。每天校验完整性、当前根及全部引用对象。磁盘可用空间不超过 1 GiB 会拒绝新快照。目录名使用服务器本地日期，同一天已有目录时跳过并记录日志。用 `systemctl list-timers ink-snapshot.timer` 核对下次触发时间，用 `journalctl -u ink-snapshot.service` 核对执行结果。首次部署当天的快照可能是空库。首次导入后检查快照对象并用 `INK_DIR=快照目录 private-ink verify` 校验，不要只看服务退出码。**同盘快照无法防止整盘丢失。** 首次导入后及升级前应额外导出并保管离机副本。
 
 旧部署仅更新快照任务时，先确认数据和快照目录位于可互建硬链接的同一挂载。将本版本的 `deploy/snapshot.sh` 和 `deploy/ink-snapshot.service` 分别安装到 `/opt/private-ink/snapshot.sh` 和 `/etc/systemd/system/ink-snapshot.service`，再执行 `systemctl daemon-reload`、`systemctl start ink-snapshot.service`，按上文核对日志、快照和定时器。无需重启同步服务。快照单元以专用用户运行，使用 `ProtectSystem=full` 和 `ProtectHome=yes`。避免为两个目录分别创建独立的可写挂载，否则硬链接可能报 `EXDEV`。
 

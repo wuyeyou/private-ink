@@ -75,7 +75,7 @@ async function main() {
 }
 main().catch((e) => {
 	// Filesystem errors include paths and object hashes. Keep scheduled logs aggregate-only.
-	if (process.argv[2] === "snapshot") console.error("Snapshot failed", (e as NodeJS.ErrnoException).code ?? "verification or database error");
+	if (process.argv[2] === "snapshot") console.error("Snapshot failed", (e as { code?: string }).code ?? "verification or database error");
 	else console.error(e);
 	process.exitCode = 1;
 });
