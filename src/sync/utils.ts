@@ -116,10 +116,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(bin);
 }
 
-/** Uint8Array → ArrayBuffer（Obsidian adapter.writeBinary 入参） */
-export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-	return bytes.slice().buffer;
-}
 
 /** RFC 4122 v4 UUID（file_id 稳定身份；环境不支持 crypto.randomUUID 时手写 fallback） */
 export function newUUID(): string {

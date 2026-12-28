@@ -291,7 +291,7 @@ export default class PrivateInkPlugin extends Plugin {
 		// 文件历史版本：右键菜单「拾笔版本历史」+ 命令面板入口（spec FR-16）
 		installHistoryFeature(this);
 
-		// 已删除的文件：命令面板入口 + 设置「同步」区 [查看]（specs/sync/spec.md 需求 3）
+		// 已删除的文件：命令面板入口 + 设置「同步」区 [查看]
 		installDeletedFilesFeature(this);
 
 		// 同步历史：命令面板入口 + 设置「同步」区 [查看]
@@ -332,11 +332,9 @@ export default class PrivateInkPlugin extends Plugin {
 		}
 		// ④ 启动场景：force_audit（spec §9.2 场景 1；loadResult 异常同样是完整审计场景）
 		// interactive：加密仓库会在启动时直接要求解锁，而不是静默停在暂停态
-		const forceAudit = loadResult !== "ok" || this.pendingStore.getPending() !== null;
 		if (this.settings.autoSync) {
 			this.session.requestRun({ forceAudit: true, interactive: true });
 		}
-		void forceAudit;
 		debugLog.info("[pickpen] 启动时序完成：Base 加载 + 事件注册 + 轮询 + Session");
 	}
 

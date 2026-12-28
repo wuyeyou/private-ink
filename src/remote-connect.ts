@@ -80,20 +80,12 @@ export function isVaultNotFound(err: unknown): boolean {
 	return errorCode(err) === ErrCode.VaultNotFound;
 }
 
-// isBlobNotFound 判断 Blob 缺失（12012，GC 竞态窗口）：重传该 Blob 即可恢复
-export function isBlobNotFound(err: unknown): boolean {
-	return errorCode(err) === ErrCode.FileNotFound;
-}
 
 // isBlobNotReferenced 判断历史版本内容不可读（12021，引用集外/超保留期已清理）
 export function isBlobNotReferenced(err: unknown): boolean {
 	return errorCode(err) === ErrCode.BlobNotReferenced;
 }
 
-// isFileDirConflict 判断 file/dir 冲突（12016）：路径被阻塞，不得无限重试
-export function isFileDirConflict(err: unknown): boolean {
-	return errorCode(err) === ErrCode.FileDirConflict;
-}
 
 // isFileIDMoved 判断 file_id 身份冲突（12023）：plan 非法复用身份，需重新对账并抑制 hint 继承
 export function isFileIDMoved(err: unknown): boolean {

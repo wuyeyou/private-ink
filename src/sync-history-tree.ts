@@ -51,10 +51,6 @@ export function buildChangeTree<T extends ChangeTreeInput>(changes: T[]): TreeNo
 	return roots;
 }
 
-/** sortChangeTree 递归排序（目录优先，再按 zh-CN） */
-export function sortChangeTree<T extends ChangeTreeInput>(nodes: TreeNode<T>[]): void {
-	sortLevel(nodes);
-}
 
 function sortLevel<T extends ChangeTreeInput>(nodes: TreeNode<T>[]): void {
 	nodes.sort((a, b) => {
