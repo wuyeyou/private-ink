@@ -75,6 +75,10 @@ function createSessionStore(scopeKey: string): SessionStore {
 	return new SessionStore(createLocalKV(), scopeKey);
 }
 
+// 热更新会重新求值整个插件，模块变量无法跨版本交接。同一宿主的 Vault 对象跨重载存活。
+const handoff = Symbol.for("private-ink.sync.handoff");
+type VaultHandoff = { [handoff]?: Promise<void> };
+
 export default class PrivateInkPlugin extends Plugin {
 	declare settings: PluginSettings;
 	baseStore!: BaseStore;
@@ -94,13 +98,17 @@ export default class PrivateInkPlugin extends Plugin {
 	private profile!: ServerProfile;
 	private pairing = false;
 	get server(): string { return this.profile.origin; }
-	get baseUrl(): string { return this.server ? this.server + "/api" : ""; }
+	get baseUrl(): string {
+		// RPC 发送和签名直传前均会重新读取，禁止卸载后的刷新重试和二段传输。
+		return !this.unloaded && this.server ? this.server + "/api" : "";
+	}
 
 	// startupReminderTimer 启动提醒定时器；setupGuideShown 本会话是否已展示过引导弹窗
 	private startupReminderTimer: number | null = null;
 	private setupGuideShown = false;
 	/** 已卸载：在途的异步收尾（如手动同步回执）不再打扰用户 */
 	private unloaded = false;
+	private loadingVault = false;
 	private settingTab!: PrivateInkSettingTab;
 	// accountBinding 本次会话的绑定记忆（账号 + vault_id）：登录后判定「同账号重登沿用绑定」vs「走选择流程」
 	private accountBinding: { email: string; vaultId: string } | null = null;
@@ -111,15 +119,33 @@ export default class PrivateInkPlugin extends Plugin {
 	private localKeyOp = 0;
 
 	// Obsidian 的 onload 是同步接口（返回 void 值）：异步初始化整体收进 startup()，
-	// 首个 await 之前的注册逻辑（图标、会话装配）仍在 onload 调用栈内同步完成，时序不变。
+	private readonly lifetime = new AbortController();
+	private readonly writes = new Set<Promise<unknown>>();
+	private predecessor?: Promise<void>;
+	private pairingAuth?: AuthManager;
+
+	// 非 Session 的配置与仓库状态写入也必须在下一实例读盘前收尾。
+	private async track<T>(task: Promise<T>): Promise<T> {
+		this.writes.add(task);
+		try {
+			return await task;
+		} finally {
+			this.writes.delete(task);
+		}
+	}
+
 	onload(): void {
+		this.predecessor = (this.app.vault as VaultHandoff)[handoff];
 		void this.startup().catch((err) => {
+			if (this.unloaded) return;
 			debugLog.error("[Private Ink] 启动失败", err);
 			new Notice("Private Ink 启动失败，请检查本地存储后重新启用插件。");
 		});
 	}
 
 	private async startup(): Promise<void> {
+		if (this.predecessor) await this.predecessor;
+		if (this.unloaded) return;
 		// 模块可能在 Obsidian 内热重载：未收到新 Head 前始终从客户端默认防抖值开始。
 		syncState.localDebounceMs = DEBOUNCE_MS;
 		// 品牌图标：P 字母轮廓叠加书写笔，使用 currentColor 自动跟随 Obsidian 主题。
@@ -148,6 +174,7 @@ export default class PrivateInkPlugin extends Plugin {
 		const owner = this.settings.vaultOwner;
 		if (this.settings.vaultId && (!owner || !bindingOwnerMatches(owner, this.settings.vaultId, this.settings.email))) {
 			await this.unbindVault();
+			if (this.unloaded) return;
 		}
 
 		this.accountBinding = this.settings.accessToken && this.settings.vaultId
@@ -185,16 +212,17 @@ export default class PrivateInkPlugin extends Plugin {
 				vaultId: this.settings.vaultId,
 			}),
 			(head) => {
+				if (this.unloaded) return;
 				const localDebounceMs = resolveLocalDebounceMs(head.localDebounceMs);
 				if (localDebounceMs !== syncState.localDebounceMs) syncState.update({ localDebounceMs });
-				void this.applyRemoteEncryptionState({
+				void this.track(this.applyRemoteEncryptionState({
 					// 用响应自带的仓库 ID，而不是投递时刻的绑定：换绑期间在途的旧仓库响应
 					// 若被当成新仓库的状态，会用旧仓库的密钥版本顶掉新仓库的解锁态
 					vaultId: head.vaultId,
 					encrypted: head.encrypted,
 					keyVersion: String(head.keyVersion),
 					pathEncryptionVersion: head.pathEncryptionVersion,
-				});
+				})).catch(err => debugLog.error("[Private Ink] 仓库状态更新失败", err));
 			},
 		);
 
@@ -221,11 +249,16 @@ export default class PrivateInkPlugin extends Plugin {
 			pauseSync: (reason) => this.pauseSync(reason),
 			isAutoSyncEnabled: () => this.settings.autoSync,
 			onStatus: (s) => {
+				if (this.unloaded) return;
 				syncState.updateSession(s);
 				this.handleStorageLimitState(s.storageLimitExceeded, s.storageLimitConfirmed);
 				this.healAccountPause(s.running, s.lastError);
 			},
 		});
+		// 在读取 Base、Pending 与本地变更之前，设置页和命令都不能抢先开启轮次。
+		this.loadingVault = true;
+		this.session.pauseForMigration();
+		syncState.update({ sessionRunning: true });
 		this.localHint = new LocalHint(
 			this.app.vault,
 			this.session,
@@ -235,6 +268,7 @@ export default class PrivateInkPlugin extends Plugin {
 		this.poller = new Poller({
 			remote: this.remote,
 			session: this.session,
+			needsRecovery: () => !!this.pendingStore.getPending(),
 			canPoll: () => !!this.settings.accessToken && !!this.settings.vaultId && !!this.settings.autoSync && !syncState.pausedReason,
 			pauseSync: (reason) => this.pauseSync(reason),
 			getKnownHead: () => {
@@ -263,7 +297,9 @@ export default class PrivateInkPlugin extends Plugin {
 		this.addRibbonIcon(PRIVATE_INK_ICON_ID, "Private Ink 设置", () => {
 			this.settingTab.openInSystemSettings();
 		});
-		syncState.onChange(() => this.updateRibbon());
+		const redraw = () => this.updateRibbon();
+		syncState.onChange(redraw);
+		this.register(() => syncState.off(redraw));
 		if (Platform.isMobile) this.installMobileRibbonObserver();
 		this.updateRibbon();
 
@@ -289,8 +325,13 @@ export default class PrivateInkPlugin extends Plugin {
 
 		// 启动时序：全部挂在 onLayoutReady 内
 		this.app.workspace.onLayoutReady(() => {
+			if (this.unloaded) return;
 			this.scheduleStartupSetupReminder(); // 每次启动都判定：配置未完成时延迟提醒
-			void this.onLayoutReady().catch((err) => debugLog.error("[Private Ink] 加载仓库失败", err));
+			void this.track(this.onLayoutReady()).catch(err => {
+				if (this.unloaded) return;
+				syncState.update({ sessionRunning: false, lastError: "加载仓库失败，请重新启用插件" });
+				debugLog.error("[Private Ink] 加载仓库失败", err);
+			});
 		});
 
 		debugLog.info("[pickpen] Private Ink 插件已加载");
@@ -300,19 +341,25 @@ export default class PrivateInkPlugin extends Plugin {
 		// 系统能力拦截：Manifest 走应用层 gzip，WebView 没有 DecompressionStream（iOS/iPadOS < 16.4
 		// 等老系统）时同步必然失败。直接暂停并给出明确提示，不再每轮失败上报。
 		if (typeof DecompressionStream !== "function") {
+			syncState.update({ sessionRunning: false });
 			this.pauseSync(PAUSED_UNSUPPORTED_ENV);
 			debugLog.warn("[pickpen] 当前环境缺少 DecompressionStream，已暂停同步");
 			return;
 		}
 		// ① Base 与 pending 加载（pending 存在 → 第一个 Session 先走恢复，spec §9.4）
 		const loadResult = await this.baseStore.load(this.settings.vaultId);
+		if (this.unloaded) return;
 		if (loadResult === "corrupt") {
 			debugLog.warn("[Private Ink] 本地同步基线损坏");
 		}
 		await this.pendingStore.load();
+		if (this.unloaded) return;
 		await this.session.loadLocalChanges();
+		if (this.unloaded) return;
 		// ② 注册 vault 事件（只维护 dirty_paths + requestRun，spec §5）。
 		// 事件只注册一次；关闭自动同步时由 Session 门控 requestRun，不 unload/register（避免旧 EventRef 重复）
+		this.loadingVault = false;
+		this.session.resumeAfterMigration();
 		this.localHint.register();
 		// ③ 启动 Head 轮询与低频完整审计定时器（分离，spec §10）；手动模式下不启动轮询与首轮同步
 		if (this.settings.autoSync) {
@@ -410,6 +457,11 @@ export default class PrivateInkPlugin extends Plugin {
 
 	// syncNow 立即同步（命令面板 / ribbon）；未完成配置时改为把用户送到对应入口，不留死胡同
 	private async syncNow(message = ""): Promise<void> {
+		if (this.unloaded) return;
+		if (this.loadingVault) {
+			new Notice("正在加载本地同步状态，请稍后重试");
+			return;
+		}
 		const stage = setupStage(this.settings);
 		if (stage === "login") {
 			new Notice("请先登录并绑定仓库");
@@ -507,7 +559,7 @@ export default class PrivateInkPlugin extends Plugin {
 			lastError: syncState.lastError,
 			blockedCount: syncState.blockedPaths.length,
 			conflictCount: syncState.conflictCopyPaths.length,
-			recoveryPending: syncState.recoveryPending,
+			recoveryPending: syncState.recoveryPending && !syncState.sessionRunning,
 			pendingCount: syncState.pendingCount,
 			lastSyncAt: syncState.lastSyncAt,
 			allSynced: syncState.allSynced,
@@ -532,7 +584,7 @@ export default class PrivateInkPlugin extends Plugin {
 	private currentBadgeState(): RibbonBadgeState {
 		return ribbonBadgeState({
 			storageLimitExceeded: syncState.storageLimitExceeded,
-			recoveryPending: syncState.recoveryPending,
+			recoveryPending: syncState.recoveryPending && !syncState.sessionRunning,
 			pendingCount: syncState.pendingCount,
 			blockedCount: syncState.blockedPaths.length,
 		});
@@ -621,14 +673,15 @@ export default class PrivateInkPlugin extends Plugin {
 	}
 
 	async saveSettings(): Promise<void> {
-		await this.persistSettings();
+		if (this.unloaded) return;
+		await this.track(this.persistSettings());
 	}
 
 	// 在独立 transport 完成配对，不向候选服务器提供旧凭证。切换成功后要求重新加载，
 	// 旧实例即使仍有异步回调也不能接触新服务器的会话、密钥、基线或待应用日志。
 	async pair(address: string, name: string, key: string): Promise<boolean> {
 		const origin = serverOrigin(address);
-		if (this.pairing || this.unloaded || this.settings.accessToken || syncState.sessionRunning) {
+		if (this.pairing || this.unloaded || this.loadingVault || this.settings.accessToken || syncState.sessionRunning) {
 			throw new Error("请等待同步结束并退出登录");
 		}
 		this.pairing = true;
@@ -646,6 +699,7 @@ export default class PrivateInkPlugin extends Plugin {
 			}));
 			client.rebuild(baseUrl);
 			const auth = new AuthManager(candidate, client, () => store.captureFrom(candidate), () => store.snapshot());
+			this.pairingAuth = auth;
 			await auth.login(name, key);
 			if (this.unloaded) throw new Error("插件已卸载");
 			// SessionStore 遇到容量不足会降级为内存。切换指针前须确认设备凭证确实可恢复。
@@ -656,7 +710,8 @@ export default class PrivateInkPlugin extends Plugin {
 			if (switching) {
 				this.auth.dispose();
 				this.session.dispose();
-				this.poller.stop();
+				this.poller.dispose();
+				this.localHint.unload();
 				vaultKeys.reset();
 				return false;
 			}
@@ -665,6 +720,7 @@ export default class PrivateInkPlugin extends Plugin {
 			this.client.rebuild(baseUrl);
 			return true;
 		} finally {
+			this.pairingAuth = undefined;
 			this.pairing = false;
 		}
 	}
@@ -758,7 +814,7 @@ export default class PrivateInkPlugin extends Plugin {
 		pathEncryptionVersion: number;
 	}): Promise<void> {
 		// 在途的 Head 响应可能属于换绑前的旧仓库：按响应自带的仓库 ID 判别，不是当前绑定就丢弃
-		if (!state.vaultId || state.vaultId !== this.settings.vaultId) return;
+		if (this.unloaded || !state.vaultId || state.vaultId !== this.settings.vaultId) return;
 		const switched = vaultKeys.boundVaultId !== "" && vaultKeys.boundVaultId !== state.vaultId;
 		// syncRemote 会改写加密态，先记下旧值：用于区分「对方刚启用加密」与「对方改了密码」
 		const wasEncrypted = vaultKeys.isEncrypted();
@@ -766,8 +822,10 @@ export default class PrivateInkPlugin extends Plugin {
 		if (switched) {
 			// 换绑：旧仓库的 Base/pending 对新仓库无效甚至有害
 			this.baseStore.reset();
-			await this.baseStore.flush();
-			await this.pendingStore.clear();
+			await this.track(this.baseStore.flush());
+			if (this.unloaded) return;
+			await this.track(this.pendingStore.clear());
+			if (this.unloaded) return;
 			this.session.reset();
 			// reset 会连本地 dirty 一并清掉：必须补一次完整审计，否则清空之前记录的本地改动
 			// 要等到重启才会被重新发现（绑定流程自己会 forceAudit，这条自愈分支不会）
@@ -777,7 +835,8 @@ export default class PrivateInkPlugin extends Plugin {
 			// 这里不清空 Base：内容寻址是否失效由 Base 里记录的密钥代次判定——
 			// 清空会让「内容没变、口径变了」的整库路径落进 Bootstrap 分支，复制出满仓冲突副本。
 			// 但旧密钥下的 pending 不再可信，清掉并重新对账。
-			await this.pendingStore.clear();
+			await this.track(this.pendingStore.clear());
+			if (this.unloaded || state.vaultId !== this.settings.vaultId) return;
 			if (this.session.isRunning()) this.session.requestRun({ forceAudit: true });
 		}
 		if (state.encrypted && vaultKeys.isLocked()) {
@@ -786,6 +845,7 @@ export default class PrivateInkPlugin extends Plugin {
 			if (!vaultKeys.getParams()) await this.adoptVaultState(state.vaultId);
 			await vaultKeys.tryRestoreRemembered();
 		}
+		if (this.unloaded || state.vaultId !== this.settings.vaultId) return;
 		// 先落暂停态再弹窗：弹窗期间同步与轮询必须停住
 		this.syncVaultLockState();
 		this.autoPromptUnlock(switched, keyChanged, wasEncrypted);
@@ -825,7 +885,7 @@ export default class PrivateInkPlugin extends Plugin {
 	/** 取参数并接管进运行时状态（只对当前绑定仓库生效） */
 	private async adoptVaultState(vaultId: string): Promise<VaultInfo | undefined> {
 		const info = await this.fetchVaultInfo(vaultId);
-		if (!info || info.vaultId !== this.settings.vaultId) return info;
+		if (this.unloaded || !info || info.vaultId !== this.settings.vaultId) return info;
 		vaultKeys.syncRemote({
 			vaultId: info.vaultId,
 			encrypted: info.encrypted,
@@ -873,6 +933,7 @@ export default class PrivateInkPlugin extends Plugin {
 	 * copy 用于按触发原因定制文案，见 autoPromptUnlock。
 	 */
 	async promptUnlock(copy?: UnlockPromptCopy): Promise<boolean> {
+		if (this.unloaded) return false;
 		if (!vaultKeys.isEncrypted()) {
 			new Notice("当前仓库未启用端到端加密");
 			return true;
@@ -887,6 +948,7 @@ export default class PrivateInkPlugin extends Plugin {
 		// 解锁前一律取一次最新参数：别处可能刚改过密码/转换过仓库，
 		// 用旧参数解新信封只会一直报「密码不正确」，用户除了重启没有别的出路
 		await this.adoptVaultState(this.settings.vaultId);
+		if (this.unloaded) return false;
 		const ok = await requestPassword(this.app, {
 			title: copy?.title ?? "解锁仓库",
 			description:
@@ -895,20 +957,21 @@ export default class PrivateInkPlugin extends Plugin {
 			remember: { initial: vaultKeys.remember },
 			onSubmit: async (password, remember) => {
 				try {
-					await vaultKeys.unlock(password);
+					await this.track(vaultKeys.unlock(password));
 				} catch (err) {
 					if (err instanceof WrongPasswordError) return "仓库密码不正确";
 					throw err;
 				}
 				// 解锁成功后才落定偏好：密码错误不留任何副作用（此刻密钥在手，开=落盘、关=清除）
+				if (this.unloaded) return null;
 				vaultKeys.setRemember(remember);
 				this.syncVaultLockState();
 				this.session.requestRun({ forceAudit: true });
 				new Notice("仓库已解锁");
 				return null;
 			},
-		});
-		if (!ok) this.syncVaultLockState();
+		}, this.lifetime.signal);
+		if (!ok && !this.unloaded) this.syncVaultLockState();
 		return ok;
 	}
 
@@ -951,6 +1014,7 @@ export default class PrivateInkPlugin extends Plugin {
 	 * 同时让本地基线作废——加密仓库的内容寻址与明文口径完全不同。
 	 */
 	private async adoptVaultKey(info: VaultInfo, password: string): Promise<void> {
+		if (this.unloaded) return;
 		vaultKeys.syncRemote({
 			vaultId: info.vaultId,
 			encrypted: true,
@@ -958,7 +1022,7 @@ export default class PrivateInkPlugin extends Plugin {
 			pathEncryptionVersion: info.pathEncryptionVersion,
 		});
 		vaultKeys.setParams(info.vaultId, info.keyParams);
-		await vaultKeys.unlock(password);
+		await this.track(vaultKeys.unlock(password));
 	}
 
 	/**
@@ -970,14 +1034,15 @@ export default class PrivateInkPlugin extends Plugin {
 		this.localKeyOp++; // 变更在途：不让 Head 响应把本机自己的转换当成「别处在改密钥」
 		try {
 			const info = await enableRemoteVaultEncryption(this.client, vaultId, params);
-			if (vaultId !== this.settings.vaultId) return;
+			if (this.unloaded || vaultId !== this.settings.vaultId) return;
 			// 保留 Base 是关键：磁盘内容没变、远端也没变，只是寻址哈希换了口径。
 			// 保留 Base 后三方对账会判定「仅 Local 改变」→ 全部走 put 重传，不会产生冲突副本；
 			// 若清空 Base，同样一批路径会落进 Bootstrap 分支被判成「双方创建不同内容」，
 			// 结果是每个文件都被复制成一份冲突副本。
 			// 重算全部寻址哈希不靠一次性内存标志，而是由 Base 中记录的密钥代次驱动（见 session.runOnce）：
 			// 这样转换中途失败/关闭 Obsidian，下次启动照样会重算，不会留下「声称已加密、内容仍是明文」的仓库。
-			await this.pendingStore.clear();
+			await this.track(this.pendingStore.clear());
+			if (this.unloaded) return;
 			this.session.reset();
 			await this.adoptVaultKey(info, password);
 			this.syncVaultLockState();
@@ -1036,6 +1101,7 @@ export default class PrivateInkPlugin extends Plugin {
 				rekeys.push({ fileId: e.file_id ?? "", oldPath: path, newPath: key, encPath });
 			}
 			const targetRoot = await treeRoot(manifest.entries, PATH_MODE_ENCRYPTED);
+			if (this.unloaded) return;
 			const info = await enableRemoteVaultPathEncryption(
 				this.client,
 				vaultId,
@@ -1047,7 +1113,8 @@ export default class PrivateInkPlugin extends Plugin {
 			// 只更新 Base 的 Head 口径，不重建 entries：磁盘内容没变，token 路径也已由同一 DEK 派生。
 			// 不能用 saveBase（会重新 stat 把未校验的新 mtime 写进基线），否则迁移窗口内的本地改动
 			// 会被下一轮快路径漏掉。
-			await this.baseStore.updateHead(info.revision, info.rootHash, PATH_MODE_ENCRYPTED);
+			if (this.unloaded) return;
+			await this.track(this.baseStore.updateHead(info.revision, info.rootHash, PATH_MODE_ENCRYPTED));
 			vaultKeys.syncRemote({
 				vaultId: info.vaultId,
 				encrypted: true,
@@ -1086,7 +1153,7 @@ export default class PrivateInkPlugin extends Plugin {
 		this.localKeyOp++; // 变更在途：不让 Head 响应把本机自己的改密码当成「别处在改密钥」
 		try {
 			const info = await updateRemoteVaultKey(this.client, vaultId, params);
-			if (vaultId !== this.settings.vaultId) return;
+			if (this.unloaded || vaultId !== this.settings.vaultId) return;
 			// 内容密钥未变 → 本地基线仍然有效；用新参数重新装载以保持解锁态与记忆
 			vaultKeys.syncRemote({
 				vaultId: info.vaultId,
@@ -1095,7 +1162,7 @@ export default class PrivateInkPlugin extends Plugin {
 				pathEncryptionVersion: info.pathEncryptionVersion,
 			});
 			vaultKeys.setParams(info.vaultId, info.keyParams);
-			await vaultKeys.unlock(newPassword);
+			await this.track(vaultKeys.unlock(newPassword));
 			this.syncVaultLockState();
 		} finally {
 			this.localKeyOp--;
@@ -1146,6 +1213,7 @@ export default class PrivateInkPlugin extends Plugin {
 	// opener 仅供单测注入，生产调用走默认的 openVaultManager。
 	async afterLogin(onBindingChange?: () => void, opener: typeof openVaultManager = openVaultManager): Promise<void> {
 		const decision = await this.resolveLoginBinding();
+		if (this.unloaded) return;
 		if (decision.kind === "adopt") {
 			this.resumeSync();
 			new Notice("登录成功");
@@ -1164,6 +1232,7 @@ export default class PrivateInkPlugin extends Plugin {
 	// bindVault 绑定仓库（仓库管理回调）：换绑判定按 vault_id（spec §6.4，名字仅展示）；
 	// 换绑时旧 Base/pending 对新仓库无效甚至有害，必须重置
 	async bindVault(vaultId: string, name: string): Promise<void> {
+		if (this.unloaded || this.loadingVault || this.session.isRunning()) throw new Error("请等待同步结束后再绑定");
 		const prev = this.accountBinding;
 		const changed = !prev || prev.email !== this.settings.email || prev.vaultId !== vaultId;
 		this.settings.vaultId = vaultId;
@@ -1172,8 +1241,10 @@ export default class PrivateInkPlugin extends Plugin {
 			syncState.update({ storageLimitExceeded: false });
 			this.handleStorageLimitState(false, false);
 			this.baseStore.reset();
-			await this.baseStore.flush();
-			await this.pendingStore.clear();
+			await this.track(this.baseStore.flush());
+			if (this.unloaded) return;
+			await this.track(this.pendingStore.clear());
+			if (this.unloaded) return;
 			this.session.reset();
 		}
 		this.accountBinding = { email: this.settings.email, vaultId };
@@ -1184,6 +1255,7 @@ export default class PrivateInkPlugin extends Plugin {
 		// 不以落盘成功为准。
 		this.resumeSync();
 		await this.saveSettings();
+		if (this.unloaded || this.settings.vaultId !== vaultId) return;
 		debugLog.info("[pickpen] 已绑定仓库");
 		new Notice(
 			this.settings.autoSync
@@ -1192,6 +1264,7 @@ export default class PrivateInkPlugin extends Plugin {
 		);
 		// 加密仓库必须先解锁才能读盘算哈希：绑定是用户主动操作，直接弹解锁窗
 		const info = await this.adoptVaultState(vaultId);
+		if (this.unloaded || this.settings.vaultId !== vaultId) return;
 		if (info?.encrypted) {
 			await vaultKeys.tryRestoreRemembered();
 			if (vaultKeys.isLocked()) {
@@ -1216,6 +1289,9 @@ export default class PrivateInkPlugin extends Plugin {
 	// 绑定指针同步清空；落盘失败只记日志（绑定以内存为准，下次核验会再次纠正）。
 	// base/pending/session 不在这里清：accountBinding 置空后，下一次 bindVault 按 changed 统一重置。
 	async unbindVault(): Promise<void> {
+		const previous = this.settings.vaultId;
+		if (this.session?.isRunning()) await this.session.waitIdle();
+		if (this.unloaded || previous !== this.settings.vaultId) return;
 		this.settings.vaultId = "";
 		this.settings.vaultName = "";
 		delete this.settings.vaultOwner;
@@ -1240,24 +1316,42 @@ export default class PrivateInkPlugin extends Plugin {
 	// logout 退出登录 = 解绑：清 token 与绑定仓库（重新登录必须重新选择）
 	async logout(): Promise<void> {
 		this.pauseSync(PAUSED_NOT_SIGNED_IN);
-		await this.auth.logout(); // 清 token 会话（写设备本地 localStorage，保留 email/deviceId）
-		await this.unbindVault();
+		this.session.pauseForMigration();
+		try {
+			await this.session.waitIdle();
+			if (this.unloaded) return;
+			await this.auth.logout();
+			if (this.unloaded) return;
+			await this.unbindVault();
+		} finally {
+			this.session.resumeAfterMigration();
+		}
 	}
 
 	// 同 onload：onunload 也是同步接口，异步收尾收进 shutdown()，清理顺序与原先一致。
 	onunload(): void {
-		void this.shutdown().catch((err) => debugLog.error("[Private Ink] 卸载失败", err));
+		const vault = this.app.vault as VaultHandoff;
+		const done = this.shutdown();
+		vault[handoff] = done;
+		void done.then(() => {
+			if (vault[handoff] === done) delete vault[handoff];
+		}, err => debugLog.error("[Private Ink] 卸载失败", err));
 	}
 
 	private async shutdown(): Promise<void> {
 		this.unloaded = true;
+		this.lifetime.abort();
+		this.pairingAuth?.dispose();
 		delete (window as unknown as Record<string, unknown>).__privateInkDebug;
 		// 卸载不会中断已启动的 Promise 链：必须显式停掉，否则旧实例会在「禁用→启用」
 		// 或插件更新后与新实例并存——并发同步同一仓库，并继续消耗两边共享的 refresh token
 		this.session?.dispose();
 		this.auth?.dispose();
-		this.poller?.stop();
+		this.poller?.dispose();
 		this.localHint?.unload();
+		// 快速连续停用时，中间实例尚未启动也必须传递前任的屏障。
+		await Promise.all([this.predecessor, this.session?.drain(), this.auth?.waitIdle()]);
+		await Promise.allSettled(this.writes);
 		await this.baseStore?.flush();
 		debugLog.info("[pickpen] Private Ink 插件已卸载");
 		debugLog.setEnabled(false);

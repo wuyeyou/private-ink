@@ -22,6 +22,7 @@ export interface PollerDeps {
 	session: ReconcileSession;
 	/** 可轮询条件（token/vault 绑定/未暂停） */
 	canPoll: () => boolean;
+	needsRecovery?: () => boolean;
 	/** 暂停同步（仓库不存在等终止性状态） */
 	pauseSync?: (reason: string) => void;
 	/** 前台上次同步确认的 known Head（Base） */
@@ -34,6 +35,8 @@ export class Poller {
 	private auditTimer: number | null = null;
 	private failures = 0;
 	private started = false;
+	private disposed = false;
+	private generation = 0;
 	private visible = true;
 	/** 服务端最近下发的同步轮询间隔（ms）；null = 尚未获取，用静态默认 */
 	private serverIntervalMs: number | null = null;
@@ -44,7 +47,7 @@ export class Poller {
 
 	/** 启动定时器与前后台监听（插件 onLayoutReady 时调用） */
 	start(): void {
-		if (this.started) return;
+		if (this.started || this.disposed) return;
 		this.started = true;
 		this.visible = document.visibilityState === "visible";
 		document.addEventListener("visibilitychange", this.onVisibilityChange);
@@ -52,9 +55,15 @@ export class Poller {
 		this.scheduleAudit();
 	}
 
+	dispose(): void {
+		this.disposed = true;
+		this.stop();
+	}
+
 	stop(): void {
 		if (!this.started) return;
 		this.started = false;
+		this.generation++;
 		document.removeEventListener("visibilitychange", this.onVisibilityChange);
 		if (this.pollTimer) window.clearTimeout(this.pollTimer);
 		if (this.auditTimer) window.clearTimeout(this.auditTimer);
@@ -78,12 +87,13 @@ export class Poller {
 	}
 
 	private scheduleNext(): void {
+		const generation = this.generation;
 		if (!this.started) return;
 		if (this.pollTimer) window.clearTimeout(this.pollTimer);
 		const base = this.serverIntervalMs ?? POLL_INTERVAL;
-		const delay = Math.round(base * (0.9 + Math.random() * 0.2)); // ±10% 抖动
+		const delay = Math.round(base * (0.9 + Math.random() * 0.2)) + (this.failures ? backoffMs(this.failures) : 0); // ±10% 抖动
 		this.pollTimer = window.setTimeout(() => {
-			void this.tick().finally(() => this.scheduleNext());
+			void this.tick().finally(() => { if (generation === this.generation) this.scheduleNext(); });
 		}, delay);
 	}
 
@@ -103,19 +113,22 @@ export class Poller {
 	private async tick(): Promise<void> {
 		if (!this.started || !this.deps.canPoll() || !this.visible) return;
 		if (this.deps.session.isRunning()) return; // Session 运行中：由其结尾合并
+		const generation = this.generation;
 		const known = this.deps.getKnownHead();
 		debugLog.info(`[pickpen][HeadPoller] 轮询任务执行（knownRevision=${known?.revision ?? 0n}）`);
 		try {
 			const head = await this.deps.remote.pollHead(known?.revision ?? 0n, known?.rootHash ?? "");
+			if (generation !== this.generation || !this.deps.canPoll()) return;
 			this.failures = 0;
 			if (head) {
 				// 服务端下发间隔：以其为后续轮询基准（值域为秒级，bigint→number 无精度损失）
 				if (head.syncIntervalMs > 0n) this.serverIntervalMs = Number(head.syncIntervalMs);
-				if (!head.unchanged) {
+				if (!head.unchanged || this.deps.needsRecovery?.()) {
 					this.deps.session.requestRun(); // Head 改变：触发对账，不触发本地全量扫描
 				}
 			}
 		} catch (err) {
+			if (generation !== this.generation || !this.deps.canPoll()) return;
 			if (isUnauthenticated(err)) {
 				// 令牌失效：由 Session/登录状态机处理，退避到最大间隔
 				this.failures = 3;
@@ -127,8 +140,6 @@ export class Poller {
 				this.failures++;
 				debugLog.warn(`[pickpen] 轮询失败（第 ${this.failures} 次）`, err);
 			}
-			// 失败退避：由 scheduleNext 的定时器继续；这里主动延迟下一 tick 起点
-			await new Promise((r) => window.setTimeout(r, backoffMs(this.failures)));
 		}
 	}
 }

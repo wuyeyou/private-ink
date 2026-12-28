@@ -25,7 +25,7 @@ export async function mapConcurrent<T, R>(
 	let next = 0;
 	let active = 0;
 	let activeBytes = 0;
-	let failed = false;
+	let failure: Error | undefined;
 
 	const canAdmit = (size: number): boolean => {
 		if (active >= maxActive) return false;
@@ -36,7 +36,11 @@ export async function mapConcurrent<T, R>(
 
 	await new Promise<void>((resolve, reject) => {
 		const pump = (): void => {
-			if (failed) return;
+			if (failure) {
+				// 已经开始的任务可能仍在写暂存区，全部收尾前不能交接给下一轮。
+				if (active === 0) reject(failure);
+				return;
+			}
 			while (next < items.length && canAdmit(sizeOf ? sizeOf(items[next]) : 0)) {
 				const i = next++;
 				const size = sizeOf ? sizeOf(items[i]) : 0;
@@ -48,9 +52,9 @@ export async function mapConcurrent<T, R>(
 							results[i] = result;
 						},
 						(err: unknown) => {
-							failed = true; // 停止准入与调度；在途任务自然收敛，不再发起新请求
+							// 停止准入，保留首次失败。
 							// 原样透出业务错误（Error 及其附加字段如 code 都要保留），非 Error 兜底包装
-							reject(err instanceof Error ? err : new Error(String(err)));
+							failure ??= err instanceof Error ? err : new Error(String(err));
 						},
 					)
 					.finally(() => {

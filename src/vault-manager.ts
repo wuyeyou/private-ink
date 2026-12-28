@@ -531,6 +531,10 @@ class VaultManagerModal extends Modal {
 	}
 
 	private async doUnbind(): Promise<void> {
+		if (this.plugin.session.isRunning()) {
+			new Notice("同步进行中，请结束后再解绑");
+			return;
+		}
 		void this.plugin.unbindVault(); // 内存先清；落盘后台进行，避免移动端挂起
 		this.plugin.pauseSync(PAUSED_NO_VAULT);
 		this.onChange?.();

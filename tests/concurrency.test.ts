@@ -130,3 +130,21 @@ describe("mapConcurrent", () => {
 		expect(started).toEqual([1]); // 失败后队列不再继续
 	});
 });
+
+it("waits for in-flight writes on failure without admitting another item", async () => {
+	const gate = deferred();
+	const started: number[] = [];
+	const run = mapConcurrent([1, 2, 3], 2, async n => {
+		started.push(n);
+		if (n === 1) throw Error("failed");
+		await gate.promise;
+	});
+	let finished = false;
+	const observed = run.catch(() => { finished = true; });
+	await tick();
+	expect(finished).toBe(false);
+	gate.resolve();
+	await observed;
+	expect(finished).toBe(true);
+	expect(started).toEqual([1, 2]);
+});

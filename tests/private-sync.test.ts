@@ -1021,3 +1021,109 @@ it("keeps every status surface incomplete until an uncertain commit can be recov
 	await b.sync();
 	expect(b.read("x.md")).toBe("saved");
 });
+
+it("does not start a commit after disposal during pollHead", async () => {
+	const { a, b, vault } = await devices();
+	a.write("file.md", "before");
+	await a.sync();
+	await b.sync();
+	a.write("file.md", "after");
+	const head = a.remote.pollHead.bind(a.remote);
+	vi.spyOn(a.remote, "pollHead").mockImplementationOnce(async (...args) => {
+		const result = await head(...args);
+		a.session.dispose();
+		a.auth.dispose();
+		return result;
+	});
+	const commit = vi.spyOn(a.remote, "commitSnapshot");
+	await a.session.requestManualRun();
+	expect(commit).not.toHaveBeenCalled();
+	const boot = await mount(root, a, vault.vaultId);
+	await boot.sync();
+	await b.sync();
+	expect(b.read("file.md")).toBe("after");
+});
+
+it("leaves prepared recovery to the next instance after a late commit response", async () => {
+	const { a, b, vault } = await devices();
+	a.write("file.md", "before");
+	await a.sync();
+	await b.sync();
+	a.write("file.md", "after");
+	await a.sync();
+	const commit = b.remote.commitSnapshot.bind(b.remote);
+	vi.spyOn(b.remote, "commitSnapshot").mockImplementationOnce(async args => {
+		const result = await commit(args);
+		b.session.dispose();
+		b.auth.dispose();
+		return result;
+	});
+	const save = vi.spyOn(b.baseStore, "saveBase");
+	await b.session.requestManualRun();
+	expect(save).not.toHaveBeenCalled();
+	expect(b.read("file.md")).toBe("before");
+	expect(b.pendingStore.getPending()?.phase).toBe("prepared");
+	const boot = await mount(root, b, vault.vaultId);
+	await boot.sync();
+	expect(boot.read("file.md")).toBe("after");
+	expect(boot.pendingStore.getPending()).toBeNull();
+});
+
+it("finishes an active file write but leaves the rest of the plan recoverable", async () => {
+	const { a, b, vault } = await devices("test-passphrase");
+	await b.sync();
+	a.write("one.md", "first");
+	a.write("two.md", "second");
+	await a.sync();
+	const adapter = b.vaultApi.adapter;
+	const write = adapter.writeBinary.bind(adapter);
+	const writes: string[] = [];
+	let release!: () => void;
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	let entered!: () => void;
+	const started = new Promise<void>(resolve => { entered = resolve; });
+	vi.spyOn(adapter, "writeBinary").mockImplementation(async (path, content, options) => {
+		if (path.endsWith(".md")) {
+			writes.push(path);
+			entered();
+			await gate;
+		}
+		return write(path, content, options);
+	});
+	const run = b.session.requestManualRun();
+	await started;
+	b.session.dispose();
+	let drained = false;
+	const done = b.session.drain().then(() => { drained = true; });
+	await Promise.resolve();
+	expect(drained).toBe(false);
+	release();
+	await Promise.all([run, done]);
+	expect(writes).toHaveLength(1);
+	expect(b.pendingStore.getPending()?.phase).toBe("applying");
+	const boot = await mount(root, b, vault.vaultId);
+	await boot.sync();
+	expect(boot.read("one.md")).toBe("first");
+	expect(boot.read("two.md")).toBe("second");
+	expect(boot.pendingStore.getPending()).toBeNull();
+});
+
+it("does not send a prepared commit when unloaded during journal persistence", async () => {
+	const { a, b, vault } = await devices();
+	await a.sync();
+	a.write("resume.md", "still local");
+	const prepare = a.pendingStore.writePrepared.bind(a.pendingStore);
+	vi.spyOn(a.pendingStore, "writePrepared").mockImplementationOnce(async log => {
+		await prepare(log);
+		a.session.dispose();
+	});
+	const send = vi.spyOn(a.remote, "commitSnapshot");
+	await a.session.requestManualRun();
+	await a.session.drain();
+	expect(send).not.toHaveBeenCalled();
+	expect(a.pendingStore.getPending()?.phase).toBe("prepared");
+	const boot = await mount(root, a, vault.vaultId);
+	await boot.sync();
+	await b.sync();
+	expect(b.read("resume.md")).toBe("still local");
+});

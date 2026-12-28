@@ -70,8 +70,8 @@ it("pairs two independent real services and isolates bindings, device IDs and cr
 		}));
 		const saveData = vi.fn(async (_data: unknown) => {});
 		const auth = new AuthManager(settings, client, () => store.captureFrom(settings), () => store.snapshot());
-		Object.assign(plugin, { app, manifest: { version: "0.1.0" }, profile, settings, client, auth,
-			sessionStore: store, saveData, session: { dispose: vi.fn() }, poller: { stop: vi.fn() } });
+		Object.assign(plugin, { writes: new Set(), app, manifest: { version: "0.1.0" }, profile, settings, client, auth,
+			sessionStore: store, saveData, localHint: { unload: vi.fn() }, session: { dispose: vi.fn() }, poller: { dispose: vi.fn() } });
 		expect(await plugin.pair(first.url, "工作电脑", first.key)).toBe(true);
 		expect(settings.email).toBe("工作电脑");
 		expect((await client.syncClient.listVaults({})).serverE2eeVersion).toBe(2);

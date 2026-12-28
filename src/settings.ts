@@ -808,7 +808,7 @@ export function deriveStatus(
 		});
 		return { mod: "yellow", text: summary.headline, detail: summary.detail };
 	}
-	if (state.recoveryPending) return { mod: "yellow", text: state.sessionRunning ? "正在恢复上次同步" : "等待恢复上次同步，请联网后重试" };
+	if (state.recoveryPending && !state.sessionRunning) return { mod: "yellow", text: "等待恢复上次同步，请联网后重试" };
 	if (state.sessionRunning) return { mod: "syncing", text: "同步中：正在准备同步" };
 	// 本地改动尚未到远端（含防抖等待/暂停后恢复）：不能让卡片显示「已全部同步」
 	if (state.pendingCount > 0) return { mod: "syncing", text: `${state.pendingCount} 项本地改动等待同步` };
@@ -817,5 +817,5 @@ export function deriveStatus(
 		return { mod: "yellow", text: `同步完成，有 ${state.conflictCopyPaths.length} 个冲突副本待处理` };
 	// 自动同步关闭：即使没有待同步项，也不能显示「已全部同步」
 	if (settings.autoSync === false) return { mod: "yellow", text: "自动同步已关闭，点击同步按钮手动同步" };
-	return { mod: "green", text: "已全部同步" };
+	return state.allSynced ? { mod: "green", text: "已全部同步" } : { mod: "yellow", text: "等待同步" };
 }

@@ -274,14 +274,37 @@ export class ReconcileSession {
 		this.deps = deps;
 		this.changes = new LocalChanges(deps.app, normalizePath(deps.pluginDir + "/sync-local-v1.json"), deps.profileId ?? (() => ""), () => deps.baseStore.getBase());
 		this.storageLimitExceeded = !!deps.initialStorageLimitExceeded;
-		this.applier = new Applier(deps.app, deps.remote, deps.pluginDir);
+		this.applier = new Applier(deps.app, deps.remote, deps.pluginDir, () => this.checkActive());
 	}
 
-	/**
-	 * 卸载时调用：停止在途轮次并拒绝新轮次。旧实例若继续跑，会与新实例并发同步同一仓库，
-	 * 还会继续消耗两边共享的 refresh token（见 AuthManager.dispose 的说明）。
-	 */
+	private wakeRetry?: () => void;
+
+	private retryDelay(ms: number): Promise<void> {
+		if (this.disposed) return Promise.resolve();
+		return new Promise(resolve => {
+			const finish = () => {
+				window.clearTimeout(timer);
+				this.wakeRetry = undefined;
+				resolve();
+			};
+			const timer = window.setTimeout(finish, ms);
+			this.wakeRetry = finish;
+		});
+	}
+
+	// 只在阶段、单个文件动作及请求边界停止。已经开始的安全写入和最终确认保持完整。
+	private checkActive(): void {
+		if (this.disposed) throw new Error("同步实例已停止");
+	}
+
+	async drain(): Promise<void> {
+		await this.waitIdle();
+		await this.changes.wait();
+	}
+
+	/** 立即撤销后续工作。调用方需等待 drain 后才能交接磁盘状态。 */
 	dispose(): void {
+		this.wakeRetry?.();
 		this.disposed = true;
 		this.changes.clear(true);
 		this.manualSegment = false;
@@ -343,7 +366,7 @@ export class ReconcileSession {
 	 * 与 requestRun 的合并语义一致）。message 只在本次新开的手动轮次中消费。
 	 */
 	requestManualRun(message = ""): Promise<void> | null {
-		if (this.disposed) return null;
+		if (this.disposed || this.pausedForMigration) return null;
 		// 手动续跑轮也必须保持 interactive：加密仓库的解锁窗依赖该标记
 		this.interactiveRequested = true;
 		if (this.running) {
@@ -550,6 +573,7 @@ export class ReconcileSession {
 	}
 
 	private beginPhase(phase: SyncPhase): ProgressCallback {
+		this.checkActive();
 		const version = ++this.progressVersion;
 		this.progress = { phase, completed: 0, total: null, activePaths: [] };
 		this.report();
@@ -721,9 +745,11 @@ export class ReconcileSession {
 				this.rehashAll = false;
 				try {
 					await this.runOnce(force, interactive, rehashAll);
+					if (this.disposed) return;
 					// 只有一次无异常的同步轮次才能证明容量已经恢复。
 					this.storageLimitExceeded = false;
 				} catch (err) {
+					if (this.disposed) return;
 					this.clearProgress();
 					// 本轮还没扫到本地就失败：dirty 放回下一轮，避免本地改动被静默漏掉（见 requeueDirty）
 					if (!this.dirtyScanned) this.requeueDirty();
@@ -795,7 +821,7 @@ export class ReconcileSession {
 			debugLog.warn(`[pickpen] 上传期间本地文件变动（第 ${attempts} 次），退避后重新对账：${path}`);
 			// 退避基数小：本地改动通常已落盘完成，短暂等待即可（若正写到一半，等它写完）
 			this.beginPhase("waiting");
-			await new Promise((r) => window.setTimeout(r, backoffMs(attempts, 1_000, 5_000)));
+			await this.retryDelay(backoffMs(attempts, 1_000, 5_000));
 			return;
 		}
 		this.deferUploadRace(path, attempts);
@@ -987,6 +1013,7 @@ export class ReconcileSession {
 		}
 
 		// 本轮的选择性同步过滤：扫描与对账必须共用同一实例，否则中途改设置会让两侧口径错位
+		this.checkActive();
 		const filter = this.buildFilter(settings);
 
 		// 0. 同步前置检查（加密仓库未解锁时不能读盘算哈希，本轮整体不运行）
@@ -1010,6 +1037,7 @@ export class ReconcileSession {
 		// 2. 保存打开视图中的未落盘编辑（§9.1 步骤 2，view-sync 复用）
 		this.beginPhase("preparing");
 		const views = await captureAllOpenViews(app);
+		this.checkActive();
 		await saveDirtyOpenViews(views);
 
 		// 3. 先取 Head，同时获得服务端下发的单文件上限。
@@ -1018,6 +1046,7 @@ export class ReconcileSession {
 		const knownRoot = base?.base_root_hash ?? "";
 		this.beginPhase("remote");
 		const head = await remote.pollHead(knownRevision, knownRoot);
+		this.checkActive();
 		if (!head) {
 			this.requeueDirty(); // 无 token/未绑定：同上方守卫，dirty 放回
 			return;
@@ -1112,6 +1141,7 @@ export class ReconcileSession {
 			!baseNeedsExternalCleanup &&
 			(localRoot === base.base_root_hash || sameEntriesExcept(filter, local.entries, base.entries))
 		) {
+			this.checkActive();
 			if (observed.size) await baseStore.cacheObserved(observed, this.nextDirtyPaths);
 			await this.finishRound(); // 无变化的空轮次也是一次完成的同步
 			return;
@@ -1237,6 +1267,7 @@ export class ReconcileSession {
 		if (planResult.renameWarnings) this.deps.notifyRenameConflict?.(planResult.renameWarnings);
 		// 7b. 内容级合并（§8.2 扩展）：把能在内容层干净合并的冲突副本就地消解。
 		// 必须早于 target_root_hash 计算与 expectedHashes 采集——两者都读改写后的 plan
+		this.checkActive();
 		const mergePass = await this.runMergePass({
 			plan: planResult,
 			base,
@@ -1362,6 +1393,7 @@ export class ReconcileSession {
 			}
 			const sealed = await sealForRemote(new Uint8Array(await app.vault.adapter.readBinary(action.path)));
 			if (sealed.hash !== hash) throw new LocalChangedDuringUploadError(action.path);
+			this.checkActive();
 			await this.applier.writeTemp(app, normalizePath(`${this.tmpDir}/${hash}`), sealed.bytes);
 			mergePass.stagedHashes.add(hash);
 		}
@@ -1414,6 +1446,7 @@ export class ReconcileSession {
 		const uploads = [...putHashes].filter(([hash]) => !existing.has(hash));
 		const uploadTracker = new ProgressTracker(uploads.length, uploadProgress);
 		for (const [hash, src] of uploads) {
+			this.checkActive();
 			const srcPath = src.path;
 			await uploadTracker.track(srcPath, async () => {
 				// 大文件先留痕：进程若在此被系统杀掉（闪退/OOM），下次启动能指出中断位置
@@ -1430,6 +1463,7 @@ export class ReconcileSession {
 						if ((await sha256Hex(sealedBytes)) !== hash) {
 							throw new Error(`合并产物临时文件校验失败：${srcPath}`);
 						}
+						this.checkActive();
 						await remote.putBlob(hash, sealedBytes);
 						return;
 					}
@@ -1450,6 +1484,7 @@ export class ReconcileSession {
 					const sealed = await sealForRemote(content);
 					if (sealed.hash !== hash) throw new LocalChangedDuringUploadError(srcPath);
 					try {
+						this.checkActive();
 						await remote.putBlob(hash, sealed.bytes);
 					} catch (err) {
 						// 防御性兜底：服务端拒绝声明 hash（12006）时同样按标脏重排处理。
@@ -1483,17 +1518,21 @@ export class ReconcileSession {
 			const encodedMessage = manual
 				? await encodeCommitMessage(this.pendingManualMessage ?? "")
 				: { message: "", encrypted: false };
+			const puts = await encodePuts(planResult.puts, pathMode);
+			const deletes = await encodeDeletes(planResult.deletes, pathMode);
+			this.checkActive();
 			commit = await remote.commitSnapshot({
 				expectedRevision: head.revision,
 				expectedRootHash: head.rootHash,
 				targetRootHash: planResult.target_root_hash,
-				puts: await encodePuts(planResult.puts, pathMode),
-				deletes: await encodeDeletes(planResult.deletes, pathMode),
+				puts,
+				deletes,
 				message: encodedMessage.message,
 				messageEncrypted: encodedMessage.encrypted,
 				source: manual ? SyncSource.MANUAL : SyncSource.AUTO,
 			});
 		} catch (err) {
+			if (this.disposed) return;
 			if (isManifestMismatch(err) && !forceManifest) {
 				// 12018：客户端算的目标树与服务端重算不符。计划本身自洽时，最常见成因是本地
 				// 基线不自洽（老版本曾把阻塞路径的目标条目钉在过期 Base 上落盘，而 Head 恰好
@@ -1519,15 +1558,17 @@ export class ReconcileSession {
 			debugLog.warn(`[pickpen] CommitSnapshot 12023（file_id 身份冲突，第 ${this.fileIDMovedStreak} 次），退避后重新对账`);
 			// 退避基数小（本地计划问题而非服务端争用，12015 才用 20s 基数）；指数上限 30s 防病态循环
 			this.beginPhase("waiting");
-			await new Promise((r) => window.setTimeout(r, backoffMs(this.fileIDMovedStreak, 2_000, 30_000)));
+			await this.retryDelay(backoffMs(this.fileIDMovedStreak, 2_000, 30_000));
 			return;
 		}
+		// 响应迟到时保留 prepared，接替实例根据服务器实际 Head 恢复。
+		if (this.disposed) return;
 		if (commit === null) {
 			// SNAPSHOT_CHANGED：不应用临时文件、不写 Base、保留已上传 Blob，
 			// 随机退避后从新 Head 重新对账（§9.3）
 			if (manual) this.rerunRequested = true; // 手动模式 Poller 已停，必须自行重试而不是静默结束
 			this.beginPhase("waiting");
-			await new Promise((r) => window.setTimeout(r, backoffMs(this.consecutiveFailures)));
+			await this.retryDelay(backoffMs(this.consecutiveFailures));
 			return;
 		}
 		// 手动轮次真正产生了新提交：提交信息已消费，回执可告知已保存
@@ -1542,6 +1583,7 @@ export class ReconcileSession {
 
 		// 13. 逐文件安全写入本地（§9.1 步骤 12）
 		await pendingStore.markCommitted(String(commit.revision));
+		this.checkActive();
 		await pendingStore.markApplying();
 		const skipped = await this.applier.applyPlan({
 			onProgress: this.beginPhase("applying"),
@@ -1575,6 +1617,7 @@ export class ReconcileSession {
 
 		// 14. 原子写新 Base（仅复用可信的未变更条目）→ 清 pending（§9.1 步骤 13/14）。
 		// 被跳过的路径（用户期间改过）不算已校验：它们的 local_* 由下一轮 dirty 刷新补齐
+		this.checkActive();
 		const skippedSet = new Set(skipped);
 		await baseStore.saveBase({
 			schema_version: 2,
@@ -1623,7 +1666,7 @@ export class ReconcileSession {
 			}
 			return false; // 网络失败：保留 pending，下次 Session 再试
 		}
-		if (!head) return false;
+		if (this.disposed || !head) return false;
 		const pathMode = head.pathEncryptionVersion === 1 ? PATH_MODE_ENCRYPTED : PATH_MODE_PLAIN;
 		// pending 是上一轮路径口径下的目标；仓库在期间完成/回退了路径加密时，
 		// apply_actions 本身仍是明文路径，但 target_root_hash 已不可比，重新对账更安全。
@@ -1638,9 +1681,11 @@ export class ReconcileSession {
 			// Commit 已成功：完成本地落地并更新 Base
 			try {
 				const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode);
+				this.checkActive();
 				const filter = this.buildFilter(settings);
 				const skippedPaths = new Set<string>();
 				await pendingStore.markApplying();
+				this.checkActive();
 				// 单文件上限取自本次 Head；非法值退化不校验（恢复路径不该因上限字段异常而卡住）
 				const maxBytes = Number(head.maxFileSizeBytes);
 				const maxFileSizeBytes =
@@ -1871,6 +1916,7 @@ export class ReconcileSession {
 				this.clearApplyBlocked();
 				await this.applier.cleanupTemp(this.tmpDir);
 			} catch (err) {
+				if (this.disposed) return false;
 				debugLog.error("[pickpen] pending 恢复失败（保留 pending 重试）", err);
 				if (err instanceof ApplyBlockedError) {
 					this.lastError = "部分文件暂时无法写入，已保留待重试";

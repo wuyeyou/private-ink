@@ -34,7 +34,11 @@ export class AuthManager {
 		this.onSessionLoad = onSessionLoad;
 	}
 
-	/** 卸载时调用：此后不再发起刷新，也不再因刷新失败而清空会话（新实例已接管） */
+	/** 已发出的刷新可能轮换一次性凭证，让成功的响应落盘后新实例再读。 */
+	async waitIdle(): Promise<void> {
+		await this.refreshing;
+	}
+
 	dispose(): void {
 		this.disposed = true;
 	}
@@ -100,6 +104,7 @@ export class AuthManager {
 		} catch (err) {
 			failure = err;
 		}
+		if (this.disposed) return false;
 		if (errorCode(failure) === ErrCode.InvalidOrMissingCredentials) {
 			// 11002 有两种含义：这把 refresh token 已失效，或它只是被本机另一个实例轮换掉了
 			// （插件重载窗口内新旧实例并存，两者共用同一 deviceId 的同一把轮换凭证）。

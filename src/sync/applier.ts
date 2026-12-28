@@ -58,6 +58,7 @@ export class Applier {
 		private readonly remote: SnapshotRemote,
 		/** 插件目录：大文件传输痕迹落在这里（与临时区同源） */
 		private readonly pluginDir: string,
+		private readonly checkActive?: () => void,
 	) {}
 
 	/** 磁盘上是否存在（覆盖 vault 索引之外的路径；exists 抛错按不存在处理） */
@@ -128,6 +129,7 @@ export class Applier {
 						bytes: Number(d.size) || 0,
 					});
 					try {
+						this.checkActive?.();
 						const content = await this.remote.getBlob(
 							d.content_hash,
 							expectedRevision,
@@ -214,6 +216,7 @@ export class Applier {
 		// （local_only），其 hash 不在服务端引用集内 → 退化成一次注定 12021 的 GetBlob
 		// （整轮失败且副本丢失、本地配置改动被静默丢弃，线上实测缺陷）。
 		for (const cc of conflicts) {
+			this.checkActive?.();
 			const finishProgress = tracker.start(cc.path);
 			let processed = true;
 			try {
@@ -258,6 +261,7 @@ export class Applier {
 		}
 
 		for (const action of actions) {
+			this.checkActive?.();
 			const finishProgress = tracker.start(action.path);
 			let processed = true;
 			try {

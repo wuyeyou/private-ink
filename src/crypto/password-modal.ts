@@ -23,9 +23,16 @@ export interface PasswordPromptOptions {
  * 打开密码弹窗。用户自行取消时返回 false；提交成功返回 true。
  * 回调里抛出的异常按其 message 展示，不会关闭弹窗，便于用户重输。
  */
-export function requestPassword(app: App, options: PasswordPromptOptions): Promise<boolean> {
+export function requestPassword(app: App, options: PasswordPromptOptions, signal?: AbortSignal): Promise<boolean> {
 	return new Promise((resolve) => {
-		new PasswordModal(app, options, resolve).open();
+		if (signal?.aborted) return resolve(false);
+		const close = () => modal.close();
+		const modal = new PasswordModal(app, options, ok => {
+			signal?.removeEventListener("abort", close);
+			resolve(ok);
+		});
+		signal?.addEventListener("abort", close, { once: true });
+		modal.open();
 	});
 }
 

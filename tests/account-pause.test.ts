@@ -24,7 +24,8 @@ function fakeHost(overrides: Record<string, unknown> = {}) {
 		accountBinding: null as { email: string; vaultId: string } | null,
 		baseStore: { reset: () => {}, flush: async () => {} },
 		pendingStore: { clear: async () => {} },
-		session: { reset: () => {}, requestRun: () => {} },
+		track: (task: Promise<void>) => task,
+		session: { isRunning: () => false, reset: () => {}, requestRun: () => {} },
 		handleStorageLimitState: () => {},
 		saveSettings: async () => {},
 		// 绑定收尾会去取远端加密状态并弹解锁窗：本用例只关心暂停标志，这两步打桩
