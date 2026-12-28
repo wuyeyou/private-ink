@@ -9,7 +9,7 @@ export default defineConfig({
 		setupFiles: ["tests/window-shim.ts"],
 		alias: {
 			// obsidian 是纯类型包（无运行时导出），node 测试环境解析到 stub
-			obsidian: resolve(__dirname, "tests/obsidian-stub.ts"),
+			obsidian: resolve(import.meta.dirname, "tests/obsidian-stub.ts"),
 		},
 	},
 });
