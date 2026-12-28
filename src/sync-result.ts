@@ -5,6 +5,8 @@ import { blockedReasonLabel } from "./blocked-status";
 import type { BlockedPathInfo } from "./sync/blocked";
 
 export interface SyncResultInput {
+	recoveryPending?: boolean;
+	pendingCount?: number;
 	pausedReason: string;
 	lastError: string;
 	storageLimitExceeded: boolean;
@@ -44,6 +46,8 @@ export function syncResultMessage(input: SyncResultInput): string {
 	if (input.pausedReason) return `同步已暂停：${input.pausedReason}`;
 	if (input.storageLimitExceeded) return "同步已暂停：云端存储已满";
 	if (input.lastError) return `同步失败：${failureReason(input.lastError)}`;
+	if (input.recoveryPending) return "等待恢复上次同步，请联网后重试";
+	if (input.pendingCount) return `${input.pendingCount} 项本地改动等待同步`;
 	// 未同步是「个别文件本轮没传上去」，冲突副本是「同步完了但有事要处理」：两类都报，不互相顶掉
 	const notes: string[] = [];
 	const blocked = blockedNote(input);

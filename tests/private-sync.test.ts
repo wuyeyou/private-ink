@@ -1,3 +1,7 @@
+import { SyncState } from "../src/sync-state";
+import { deriveStatus } from "../src/settings";
+import { syncResultMessage } from "../src/sync-result";
+import { ribbonBadgeState } from "../src/ribbon-indicator";
 // Real gRPC-Web and authorized byte transfers. No real vault or remote host is used.
 import { randomBytes } from "node:crypto";
 import { request } from "node:http";
@@ -986,4 +990,34 @@ it("incremental observation cannot mask a later same-stat edit after commit", as
 	await a.session.waitIdle();
 	await b.sync();
 	expect(b.read(oldPath)).toBe("γ");
+});
+
+it("keeps every status surface incomplete until an uncertain commit can be recovered", async () => {
+	const { a, b, vault } = await devices();
+	a.write("x.md", "saved");
+	const commit = a.remote.commitSnapshot.bind(a.remote);
+	vi.spyOn(a.remote, "commitSnapshot").mockImplementationOnce(async args => {
+		await commit(args);
+		throw Error("lost");
+	});
+	await a.session.requestManualRun();
+	a.session.dispose();
+	const boot = await mount(root, a, vault.vaultId);
+	vi.spyOn(boot.remote, "getHead").mockRejectedValueOnce(Error("offline"));
+	await boot.session.requestManualRun();
+	const state = new SyncState();
+	state.updateSession(boot.status());
+	expect(boot.pendingStore.getPending()).not.toBeNull();
+	expect(boot.status().allSynced).toBe(false);
+	expect(state.allSynced).toBe(false);
+	const settings = { ...boot.settings, autoSync: true };
+	expect(deriveStatus(settings, state).text).toContain("恢复");
+	expect(syncResultMessage({ ...state, blockedCount: 0, conflictCount: 0, changed: false })).toContain("恢复");
+	expect(ribbonBadgeState({ ...state, blockedCount: 0 })).toBe("pending");
+	await boot.sync();
+	state.updateSession(boot.status());
+	expect(boot.pendingStore.getPending()).toBeNull();
+	expect(deriveStatus(settings, state).mod).toBe("green");
+	await b.sync();
+	expect(b.read("x.md")).toBe("saved");
 });

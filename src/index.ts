@@ -221,19 +221,7 @@ export default class PrivateInkPlugin extends Plugin {
 			pauseSync: (reason) => this.pauseSync(reason),
 			isAutoSyncEnabled: () => this.settings.autoSync,
 			onStatus: (s) => {
-				syncState.update({
-					sessionRunning: s.running,
-					progress: s.progress,
-					lastError: s.lastError,
-					blockedPaths: s.blockedPaths,
-					blockedDetails: s.blockedDetails,
-					pendingCount: s.pendingCount,
-					maxFileSizeBytes: s.maxFileSizeBytes,
-					conflictCopyPaths: s.conflictCopyPaths,
-					lastSyncAt: s.lastSyncAt,
-					storageLimitExceeded: s.storageLimitExceeded,
-					interruptedTransfer: s.interruptedTransfer,
-				});
+				syncState.updateSession(s);
 				this.handleStorageLimitState(s.storageLimitExceeded, s.storageLimitConfirmed);
 				this.healAccountPause(s.running, s.lastError);
 			},
@@ -448,15 +436,15 @@ export default class PrivateInkPlugin extends Plugin {
 		if (
 			message &&
 			!this.session.lastManualRunCommitted() &&
-			!syncState.lastError &&
-			!syncState.pausedReason &&
-			!syncState.storageLimitExceeded
+			syncState.allSynced && !syncState.conflictCopyPaths.length
 		) {
 			new Notice("本次同步没有产生新提交，提交信息未保存");
 			return;
 		}
 		this.noticeSyncResult(
 			syncResultMessage({
+				recoveryPending: syncState.recoveryPending,
+				pendingCount: syncState.pendingCount,
 				pausedReason: syncState.pausedReason,
 				lastError: syncState.lastError,
 				storageLimitExceeded: syncState.storageLimitExceeded,
@@ -519,6 +507,7 @@ export default class PrivateInkPlugin extends Plugin {
 			lastError: syncState.lastError,
 			blockedCount: syncState.blockedPaths.length,
 			conflictCount: syncState.conflictCopyPaths.length,
+			recoveryPending: syncState.recoveryPending,
 			pendingCount: syncState.pendingCount,
 			lastSyncAt: syncState.lastSyncAt,
 			allSynced: syncState.allSynced,
@@ -543,6 +532,7 @@ export default class PrivateInkPlugin extends Plugin {
 	private currentBadgeState(): RibbonBadgeState {
 		return ribbonBadgeState({
 			storageLimitExceeded: syncState.storageLimitExceeded,
+			recoveryPending: syncState.recoveryPending,
 			pendingCount: syncState.pendingCount,
 			blockedCount: syncState.blockedPaths.length,
 		});

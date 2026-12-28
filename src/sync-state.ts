@@ -1,3 +1,4 @@
+import type { SyncStatus } from "./sync/session";
 // 同步运行态（ribbon/状态栏/设置页订阅）
 
 import type { BlockedPathInfo } from "./sync/blocked";
@@ -47,7 +48,21 @@ export function shouldClearAccountPause(input: {
 	);
 }
 
+export function syncComplete(state: Pick<SyncStatus,
+	"lastError" | "storageLimitExceeded" | "blockedPaths" | "pendingCount" | "recoveryPending"
+>, running: boolean): boolean {
+	return !running && !state.lastError && !state.storageLimitExceeded && !state.blockedPaths.length
+		&& !state.pendingCount && !state.recoveryPending;
+}
+
 export class SyncState {
+	recoveryPending = false;
+
+	updateSession(status: SyncStatus): void {
+		const { running, allSynced: _complete, storageLimitConfirmed: _confirmed, ...fields } = status;
+		this.update({ ...fields, sessionRunning: running });
+	}
+
 	/** 本地已观察到、尚未确认进入远端的路径数（仅展示；同步成功后归零） */
 	pendingCount = 0;
 	lastSyncAt = 0;
@@ -85,14 +100,7 @@ export class SyncState {
 
 	/** 全部同步完成判定（spec §9.2/§10.1）：存在错误、pending 或阻塞时不得显示完成 */
 	get allSynced(): boolean {
-		return (
-			!this.sessionRunning &&
-			!this.lastError &&
-			!this.pausedReason &&
-			!this.storageLimitExceeded &&
-			this.blockedPaths.length === 0 &&
-			this.pendingCount === 0
-		);
+		return !this.pausedReason && syncComplete(this, this.sessionRunning);
 	}
 }
 

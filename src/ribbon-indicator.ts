@@ -11,11 +11,12 @@ export type RibbonBadgeState = "none" | "pending" | "blocked" | "storage";
 export function ribbonBadgeState(input: {
 	storageLimitExceeded: boolean;
 	pendingCount: number;
+	recoveryPending?: boolean;
 	blockedCount: number;
 }): RibbonBadgeState {
 	if (input.storageLimitExceeded) return "storage";
 	if (input.blockedCount > 0) return "blocked";
-	if (input.pendingCount > 0) return "pending";
+	if (input.recoveryPending || input.pendingCount > 0) return "pending";
 	return "none";
 }
 
@@ -45,6 +46,7 @@ export interface RibbonLabelInput {
 	blockedCount: number;
 	/** 本地已观察到、尚未确认进入远端的路径数（blocked 不计入） */
 	pendingCount: number;
+	recoveryPending?: boolean;
 	/** 待处理的冲突副本数（存量）：有它时不显示「已全部同步」——那会把待处理的事盖掉 */
 	conflictCount: number;
 	lastSyncAt: number;
@@ -71,6 +73,7 @@ export function ribbonLabel(input: RibbonLabelInput): string {
 	}
 	if (input.conflictCount > 0) parts.push(`${input.conflictCount} 个冲突副本待处理`);
 	if (input.blockedCount > 0) parts.push(`${input.blockedCount} 个文件未同步`);
+	if (input.recoveryPending) parts.push("等待恢复上次同步");
 	if (input.pendingCount > 0) parts.push(`${input.pendingCount} 项本地改动待同步`);
 	if (input.stage === null && !input.autoSyncEnabled) parts.push("自动同步已关闭，点击同步");
 	if (input.stage === null && input.autoSyncEnabled && input.allSynced && parts.length === 0) parts.push("已全部同步");

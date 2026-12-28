@@ -808,6 +808,7 @@ export function deriveStatus(
 		});
 		return { mod: "yellow", text: summary.headline, detail: summary.detail };
 	}
+	if (state.recoveryPending) return { mod: "yellow", text: state.sessionRunning ? "正在恢复上次同步" : "等待恢复上次同步，请联网后重试" };
 	if (state.sessionRunning) return { mod: "syncing", text: "同步中：正在准备同步" };
 	// 本地改动尚未到远端（含防抖等待/暂停后恢复）：不能让卡片显示「已全部同步」
 	if (state.pendingCount > 0) return { mod: "syncing", text: `${state.pendingCount} 项本地改动等待同步` };

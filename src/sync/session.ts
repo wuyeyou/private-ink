@@ -13,7 +13,7 @@ import { debugLog } from "../debug-log";
 import { normalize } from "../excludes";
 import { SyncSource } from "../gen/proto/sync/sync.ext_pb";
 import { isFileIDMoved, isInvalidHash, isManifestMismatch, isStorageLimitExceeded, isUnauthenticated, isVaultNotFound } from "../remote-connect";
-import { PAUSED_UNSUPPORTED_ENV, PAUSED_VAULT_NOT_FOUND } from "../sync-state";
+import { syncComplete, PAUSED_UNSUPPORTED_ENV, PAUSED_VAULT_NOT_FOUND } from "../sync-state";
 import type { PluginSettings } from "../types";
 import { captureAllOpenViews, saveDirtyOpenViews, refreshOpenViews } from "../view-sync";
 import { encodeCommitMessage, normalizeCommitMessage } from "./commit-message";
@@ -122,6 +122,7 @@ function vaultPathKinds(app: App): Array<{ path: string; isDir: boolean }> {
 }
 
 export interface SyncStatus {
+	recoveryPending: boolean;
 	progress: SyncProgress | null;
 	running: boolean;
 	lastError: string;
@@ -293,6 +294,7 @@ export class ReconcileSession {
 
 	async loadLocalChanges(): Promise<void> {
 		for (const path of await this.changes.load()) this.addDirty(path);
+		this.report();
 	}
 
 	/** 唯一入口：dirty 提示 / 轮询发现 / 切前台 / 手动同步共用。
@@ -581,7 +583,8 @@ export class ReconcileSession {
 			blockedSet.size === 0
 				? this.pendingLocalPaths.size
 				: [...this.pendingLocalPaths].filter((path) => !blockedSet.has(path)).length;
-		this.deps.onStatus?.({
+		const status = {
+			recoveryPending,
 			running: this.running,
 			progress: this.progress,
 			lastError: this.lastError,
@@ -594,14 +597,8 @@ export class ReconcileSession {
 			storageLimitExceeded: this.storageLimitExceeded,
 			storageLimitConfirmed,
 			interruptedTransfer: this.interruptedTransfer,
-			allSynced:
-				!this.running &&
-				!this.lastError &&
-				!this.storageLimitExceeded &&
-				blockedDetails.length === 0 &&
-				pendingCount === 0 &&
-				!recoveryPending,
-		});
+		};
+		this.deps.onStatus?.({ ...status, allSynced: syncComplete(status, this.running) });
 	}
 
 	/**
