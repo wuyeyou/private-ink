@@ -25,6 +25,18 @@ Private Ink 是独立维护的个人多设备 Obsidian 同步插件与单用户�
 
 重点回归 tests/rename-planner.test.ts、tests/rename-apply.test.ts 和 tests/private-sync.test.ts。检查两种提交顺序、明文和加密、路径占用、同名重建、冲突提示、中断恢复与历史。变更客户端生命周期或存储时增加旧版升级实测，说明未覆盖的平台。
 
+### Android 与 Linux 跨平台联测
+
+先读 [联测手册](tests/cross-platform/README.md) 和 [测试记录](TESTING.md)。在有 KVM 的 x86_64 NixOS 主机上，从项目根目录运行。首次或依赖变化后用 `nix shell nixpkgs#nodejs_24 -c npm ci` 准备项目依赖。脚本会从当前工作区重建插件 ZIP 和服务端。
+
+- 日常功能、界面或构建改动先跑 `sh tests/cross-platform/run.sh --smoke`，验证真实双端配对、加密绑定和双向同步。仅改文档可跳过联测。
+- 涉及同步、文件身份、加密、持久化、生命周期或服务端通信时直接跑 `sh tests/cross-platform/run.sh`。完整模式包含快速验证，另检查离线强停与改名归并、上传中重载、提交响应丢失、Pending 恢复、冲突保护及自动同步。新增故障场景优先复用 `tests/cross-platform/scenarios.py` 和现有代理。
+- 每个发行候选版本在版本号和打包内容确定后、创建标签前跑完整模式。若随后更改运行代码或发行产物，重新验证。GitHub Actions 常规检查不包含本机联测。保留上面的升级实测要求。
+- 只使用脚本创建的一次性 AVD、隔离桌面配置、临时服务和合成数据。禁止将 ink-lab 探针装入个人库或发行包，禁止改写 Base、Pending 或伪造同步结果。不要提交缓存、截图、日志和凭证。
+- 验收要求退出码为 0 且本轮输出目录的 `result.txt` 为 `PASS`。失败时检查 `steps.log`、`failure.png`（如有）及终端输出。报告测试版本、模式、用时、结果和遗漏项，区分真实宿主 UI 操作、插件 API 调用、代理故障注入和实体手机实测。环境不可用或联测失败时明确说明阻塞原因，不将该候选版本标记为已通过跨平台验收。
+
+### 版本与发行
+
 版本同步维护 manifest.json、package.json、package-lock.json 和 versions.json，保留旧版映射。发行包仅收录插件文件和许可。按用途拆分提交，发行标签使用与 manifest.json 完全相同的裸版本号，推送标签会触发公开发布，默认只在本地操作。不要改写已有历史。
 
 发行前在 .github/releases/ 下添加与裸版本号同名的中文 Markdown 更新日志（如 0.2.1.md）。发布任务从标签对应提交读取，缺失时停止发布。
