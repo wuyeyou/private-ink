@@ -103,3 +103,9 @@
 | 替换附件 | 148.30 | 155.41 | 1 | 3 |
 
 工具链和运行负载也有变化，不据此宣称提速或外推手机耗时。重点观察空轮次没有回到全库读取，少量修改的调用量仍随触及文件数变化。
+
+## Android 与 Linux 真实宿主联测
+
+在启用 KVM 的 x86_64 NixOS 桌面，安装项目的 Node 24 依赖后执行
+`sh tests/cross-platform/run.sh --smoke`。去掉 `--smoke` 运行故障注入和恢复测试。
+仅供本机按需执行，不加入 GitHub Actions。详见[隔离方式、工具来源及验收范围](tests/cross-platform/README.md)。

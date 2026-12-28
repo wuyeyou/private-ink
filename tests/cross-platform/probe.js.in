@@ -1,0 +1,159 @@
+// Installed only inside a disposable vault. Commands are data, never executable code.
+const { Plugin, Platform } = require("obsidian");
+const path = ".obsidian/plugins/ink-lab/";
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(test) {
+  for (let i = 0; i < 300; i++) {
+    if (test()) return;
+    await sleep(100);
+  }
+  throw Error("timeout");
+}
+module.exports = class extends Plugin {
+  onload() {
+    this.app.workspace.onLayoutReady(() => this.serve());
+  }
+  onunload() {
+    this.stopped = true;
+  }
+  async serve() {
+    const io = this.app.vault.adapter;
+    const boot = Date.now();
+    let last;
+    while (!this.stopped) {
+      await sleep(200);
+      let cmd;
+      try {
+        cmd = JSON.parse(await io.read(path + "request.json"));
+      } catch {
+        continue;
+      }
+      if (!cmd.id || cmd.id === last || (cmd.boot && cmd.boot !== boot))
+        continue;
+      last = cmd.id;
+      const result = { id: last, boot };
+      try {
+        result.data = await this.execute(cmd);
+      } catch (err) {
+        result.error = String(err.message)
+          .replace(/[A-Za-z0-9_=-]{18,}/g, "[redacted]")
+          .slice(0, 160);
+      }
+      await io.write(path + "response.json", JSON.stringify(result));
+    }
+  }
+  async execute({ op, args = [] }) {
+    const { vault: v, plugins: m, workspace: w } = this.app;
+    const id = "private-ink",
+      plugin = () => m.plugins[id];
+    await until(() => plugin()?.localHint?.registered);
+    const p = plugin(),
+      s = p.session;
+    const [name, content] = args;
+    const file = () => v.getFileByPath(name);
+    const status = () => ({
+      mobile: Platform.isAndroidApp,
+      version: p.manifest.version,
+      device: p.settings.deviceId,
+      vault: p.settings.vaultId,
+      running: s.isRunning(),
+      pending: !!p.pendingStore.getPending(),
+      error: !!s.lastError,
+      badge: p.currentBadgeState(),
+      ids: Object.fromEntries(
+        Object.entries(p.baseStore.getBase()?.entries || {})
+          .filter(([k]) => !k.startsWith("."))
+          .map(([k, e]) => [k, e.file_id]),
+      ),
+      files: v
+        .getFiles()
+        .map((f) => f.path)
+        .sort(),
+    });
+    switch (op) {
+      case "status":
+        return status();
+      case "close":
+        p.guideModal?.close();
+        this.app.setting.close();
+        document
+          .querySelector(".modal-container:last-child .modal-close-button")
+          ?.click();
+        return;
+      case "bind": {
+        p.guideModal?.close();
+        this.app.setting.close();
+        const cfg = JSON.parse(await v.adapter.read(path + "config.json"));
+        const mobile = Platform.isAndroidApp;
+        if (!p.settings.accessToken)
+          await p.pair(cfg.origin, mobile ? "Android" : "Linux", cfg.key);
+        const vault = mobile
+          ? await p.fetchVaultInfo(
+              String(
+                (await p.client.syncClient.listVaults({})).vaults[0].vaultId,
+              ),
+            )
+          : await p.createVaultWithOptions("InkLab", cfg.password, true);
+        if (!vault.encrypted || vault.pathEncryptionVersion !== 1)
+          throw Error("encryption");
+        if (mobile) await p.adoptVaultKey(vault, cfg.password);
+        await p.bindVault(vault.vaultId, vault.name);
+        await s.waitIdle();
+        return status();
+      }
+      case "start":
+        void s.requestManualRun("");
+        return;
+      case "sync":
+        await s.waitIdle();
+        await s.requestManualRun("");
+        await s.waitIdle();
+        return status();
+      case "write":
+        if (file()) await v.modify(file(), content);
+        else await v.create(name, content);
+        return;
+      case "binary":
+        await v.createBinary(
+          name,
+          Uint8Array.from(atob(content), (x) => x.charCodeAt(0)).buffer,
+        );
+        return;
+      case "delete":
+        await v.trash(file(), false);
+        return;
+      case "move":
+        if (content.includes("/") && !v.getFolderByPath(content.split("/")[0]))
+          await v.createFolder(content.split("/")[0]);
+        await v.rename(file(), content);
+        return;
+      case "show":
+        await w.getLeaf().openFile(file(), { state: { mode: "preview" } });
+        return;
+      case "history":
+        return (await p.remote.listFileVersions(name, 50, "")).versions.length;
+      case "auto":
+        p.settings.autoSync = name;
+        await p.saveSettings();
+        if (name) p.poller.start();
+        else p.poller.stop();
+        return;
+      case "settings":
+        p.settingTab.openInSystemSettings();
+        return;
+      case "command":
+        return this.app.commands.executeCommandById(id + ":" + name);
+      case "handover":
+        await m.disablePlugin(id);
+        void m.enablePlugin(id);
+        return !p.localHint.registered && !p.poller.started;
+      case "reload":
+        await m.disablePlugin(id);
+        await m.enablePlugin(id);
+        await until(() => plugin()?.localHint?.registered);
+        return !p.localHint.registered && !p.poller.started && plugin() !== p;
+      default:
+        throw Error("unknown command");
+    }
+  }
+};
