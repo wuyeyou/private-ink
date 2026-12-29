@@ -213,3 +213,38 @@ it("shares only in-flight compression of the same vault and revision", async () 
 	expect(JSON.parse(gunzipSync(c.manifestJson).toString()).vault_id).toBe(String(other));
 	expect((await api.getManifest(request)).manifestJson).not.toBe(a.manifestJson);
 });
+
+it("indexes encrypted tombstone repairs even without history rows and falls back after restart", async () => {
+	const cipher = await PathCrypto.create(new Uint8Array(32).fill(7));
+	const fixed = await cipher.encode("doc.md");
+	const stale = await cipher.encode("other.md");
+	const old: Entry = { state: "deleted", kind: 1, enc_path: stale.encPath };
+	const entries = { [fixed.key]: old, [stale.key]: old };
+	const prior = await buildTree(entries, true).rootHash;
+	const target = await buildTree({ ...entries, [fixed.key]: { ...old, enc_path: fixed.encPath } }, true).rootHash;
+	db.prepare("UPDATE vaults SET root=?,revision=1,pathMode=1 WHERE id=?").run(prior, vaultId);
+	for (const key of Object.keys(entries))
+		db.prepare("INSERT INTO entries(vault,path,data) VALUES(?,?,?)").run(vaultId, key, JSON.stringify(old));
+	await api.commitSnapshot(create(CommitSnapshotRequestSchema, {
+		...head(), targetRootHash: target,
+		mutations: [{ op: { case: "delete", value: { path: fixed.key, encPath: fixed.encPath } } }],
+	}));
+	expect(db.prepare("SELECT count(*) AS n FROM changes").get()!.n).toBe(0);
+	const request = create(GetManifestRequestSchema, head());
+	const offer = "1." + prior;
+	const fetch = async (value?: string) => {
+		const reply = await api.getManifest(request, value ? {
+			requestHeader: new Headers({ "x-private-ink-manifest-v3": value }),
+		} : undefined);
+		return JSON.parse(gunzipSync(reply.manifestJson).toString());
+	};
+	const [delta, legacy, full] = await Promise.all([fetch(offer), fetch(), fetch("full")]);
+	expect(delta.from).toBe(offer);
+	expect(delta.entries).toEqual({ [fixed.key]: { ...old, enc_path: fixed.encPath } });
+	expect(full.proof).toBe(delta.proof);
+	expect(legacy.schema_version).toBe(2);
+	expect(legacy.entries).toEqual(full.entries);
+	expect((await fetch("1." + target)).from).toBeNull();
+	api = syncService(db, () => undefined, fail, 1024n);
+	expect(await fetch(offer)).toEqual(full);
+});

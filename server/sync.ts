@@ -1,3 +1,5 @@
+import { ManifestWindow } from "./manifest-window";
+import { MANIFEST_HEADER, manifestProof } from "../src/sync/manifest-proof";
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
@@ -194,7 +196,8 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 	db.exec(schema);
 	const vault = (id: bigint) => requireVault(db, id, fail);
 	// Keep at most one serialized manifest in compression. No cache survives completion.
-	let pending: { vaultId: bigint; revision: bigint; rootHash: string; bytes: Promise<Buffer> } | undefined;
+	const window = new ManifestWindow();
+	let pending: { offer: string; vaultId: bigint; revision: bigint; rootHash: string; bytes: Promise<Buffer> } | undefined;
 	const entries = (id: bigint) => readEntries(db, id);
 	const save = db.prepare("INSERT OR REPLACE INTO entries(vault,path,data) VALUES (?,?,?)");
 	function uniqueName(raw: string, id = 0n) {
@@ -287,21 +290,31 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 			return { vaultId, revision, rootHash, encrypted, keyVersion, pathEncryptionVersion, maxFileSizeBytes,
 				unchanged: req.knownRevision === revision && req.knownRootHash === rootHash };
 		},
-		async getManifest(req) {
+		async getManifest(req, ctx?: { requestHeader: Headers; responseHeader?: Headers }) {
+			const offer = ctx?.requestHeader.get(MANIFEST_HEADER) ?? "";
 			const { vaultId } = req;
-			const { revision, rootHash } = expected(db, req, fail);
+			const { revision, rootHash, pathEncryptionVersion } = expected(db, req, fail);
 			while (pending) {
-				if (pending.vaultId === vaultId && pending.revision === revision && pending.rootHash === rootHash)
+				if (pending.offer === offer && pending.vaultId === vaultId && pending.revision === revision && pending.rootHash === rootHash)
 					return { revision, rootHash, manifestJson: await pending.bytes };
 				await pending.bytes.catch(() => undefined);
 				expected(db, req, fail); // A different snapshot may have committed while waiting.
 			}
 			// Capture the rows and Head in the same synchronous turn, before yielding to zlib.
-			const bytes = compress(JSON.stringify({
-				schema_version: SCHEMA_VERSION, vault_id: String(vaultId), revision: String(revision),
-				root_hash: rootHash, entries: entries(vaultId),
-			}));
-			pending = { vaultId, revision, rootHash, bytes };
+			const all = entries(vaultId);
+			const paths = window.paths(vaultId, revision, offer);
+			const partial = paths && paths.size < Object.keys(all).length && [...paths].every(p => Object.hasOwn(all, p));
+			ctx?.responseHeader?.set("x-ink-manifest-kind", partial ? "delta" : "full");
+			const bytes = (async () => {
+				const scope = { vault_id: String(vaultId), revision: String(revision), root_hash: rootHash };
+				if (!offer) return compress(JSON.stringify({ schema_version: SCHEMA_VERSION, ...scope, entries: all }));
+				const proof = await manifestProof(scope.vault_id, scope.revision, rootHash, pathEncryptionVersion, all);
+				return compress(JSON.stringify({
+					schema_version: 3, ...scope, proof, from: partial ? offer : null,
+					entries: partial ? Object.fromEntries([...paths].map(p => [p, all[p]])) : all,
+				}));
+			})();
+			pending = { offer, vaultId, revision, rootHash, bytes };
 			try {
 				return { revision, rootHash, manifestJson: await bytes };
 			} finally {
@@ -319,7 +332,7 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 			const next = entries(vaultId);
 			const { touched, changes, owners } = applyMutations(req, next, v.pathEncryptionVersion, fail);
 			await verifyTree(next, !!v.pathEncryptionVersion, targetRootHash, fail);
-			return atomic(db, () => {
+			const result = atomic(db, () => {
 				const head = expected(db, req, fail);
 				if (head.keyVersion !== v.keyVersion) fail(12015, "Vault key changed");
 				for (const { entry, action } of changes) {
@@ -343,6 +356,9 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 				db.prepare("UPDATE vaults SET revision=?,root=? WHERE id=?").run(revision, targetRootHash, vaultId);
 				return { revision, rootHash: targetRootHash, changed: true };
 			});
+			// Publish only after COMMIT. Repeated deletes may repair enc_path without a history row.
+			if (result.changed) window.record({ vault: vaultId, revision: result.revision, priorRoot: v.rootHash, paths: touched });
+			return result;
 		},
 		listFileVersions(req) {
 			const { rows, paging } = page(req, false, history + " AND c.fileId=? AND c.moved=0", req.fileId);
