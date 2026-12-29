@@ -30,7 +30,7 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 
 ### 手动安装
 
-下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.2.5.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
+下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.3.0.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
 
 ## 部署服务端
 
@@ -41,14 +41,14 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 在安装了 Git、Node.js 24、npm 和 Python 3 的电脑上执行。部署脚本还需 Bash、SSH、SCP 和 tar。
 
 ```sh
-git clone --branch 0.2.5 https://github.com/wuyeyou/private-ink.git
+git clone --branch 0.3.0 https://github.com/wuyeyou/private-ink.git
 cd private-ink
 npm ci
 npm run build:server
 npm run package
 ```
 
-输出为 `dist/ink.cjs` 和 `dist/private-ink-0.2.5.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
+输出为 `dist/ink.cjs` 和 `dist/private-ink-0.3.0.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
 
 ### 仅本机试用
 
@@ -133,9 +133,13 @@ private-ink reset-key > /root/private-ink.key.new && mv /root/private-ink.key.ne
 
 ## 升级
 
-先让各端完成同步，分别备份并暂停同步。阅读目标版本发行说明。手动更新仅覆盖发行文件，保留插件配置和本地同步状态。0.2.1 至 0.2.4 可直接覆盖升级到 0.2.5，无需重新配对、绑定或迁移服务端数据库。仅遇到 0.2.2 之前的未验证基线时，首次同步会重新核对旧基线，包括同步范围内符合大小限制的附件，大库请预留时间。之后未变化且已验证的文件继续走快速扫描。更换服务器前应先保存所有本地改动，新地址将建立独立设备身份。
+先让各端完成同步，分别备份并暂停同步。阅读目标版本发行说明。手动更新仅覆盖发行文件，保留插件配置和本地同步状态。0.2.1 至 0.2.5 可直接覆盖升级到 0.3.0，无需重新配对、绑定或迁移服务端数据库。仅遇到 0.2.2 之前的未验证基线时，首次同步会重新核对旧基线，包括同步范围内符合大小限制的附件，大库请预留时间。之后未变化且已验证的文件继续走快速扫描。更换服务器前应先保存所有本地改动，新地址将建立独立设备身份。
 
-0.2.5 只需更新客户端。首次从 0.2.4 升级时，请先等旧版同步结束，再停用并覆盖安装。旧版无法参与新版的热重载交接。之后在同一个 Obsidian 实例内重新启用插件时，新实例会等待旧实例完成正在执行的安全写入。不要同时用多个进程打开同一份本地库。
+**0.3.0 支持增量文件清单。** 建议先更新服务端，再逐台更新插件。与 0.2.5 混用时自动传输完整清单。两端升级后，服务端可以只发送从已知版本以来发生变化的路径及其最终状态。首次连接、服务端重启后缺少记录、长时间离线或校验失败时会使用完整清单。完整清单只包含元数据，不会因此重新下载所有附件。无需开启新选项。
+
+如需回退，可在所有设备完成同步后暂停插件，保留数据目录及本地配置，换回 0.2.5 的插件或服务端程序。回退前也应备份。BRAT 只更新客户端。若反向代理过滤自定义请求头，仍可全量同步。请避免记录认证头及清单请求头。
+
+首次从 0.2.4 升级时，请先等旧版同步结束，再停用并覆盖安装。旧版无法参与新版的热重载交接。之后在同一个 Obsidian 实例内重新启用插件时，新实例会等待旧实例完成正在执行的安全写入。不要同时用多个进程打开同一份本地库。
 
 看到“等待恢复上次同步”时请保持文件和插件数据原样。联网后自动同步会再次检查，手动模式请点同步按钮。不要删除同步日志或通过解绑来重试。若原生文件操作一直无响应，先保存编辑，完整退出 Obsidian 后再打开。
 
