@@ -162,6 +162,10 @@ export class SnapshotRemote {
 						const clean = Object.create(null) as Record<string, Entry>;
 						for (const [path, entry] of Object.entries(base.entries)) {
 							const { local_mtime: _m, local_size: _s, out_of_scope: _o, ...wire } = entry;
+							// Match JSON omission of undefined fields even before Base has been reloaded.
+							for (const key of Object.keys(wire) as (keyof typeof wire)[]) {
+								if (wire[key] === undefined) delete wire[key];
+							}
 							clean[path] = wire;
 						}
 						entries = Object.assign(await encodeEntries(clean, pathMode), entries);

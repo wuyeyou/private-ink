@@ -1199,9 +1199,13 @@ for (const encrypted of [false, true]) {
 		const h = (await b.remote.getHead())!;
 		const read = (snapshot?: typeof base) => b.remote.getManifest(h.revision, h.rootHash, h.pathEncryptionVersion, snapshot);
 		const expected = await read();
+		// A just-committed in-memory folder can carry explicitly undefined
+		// properties that disappear when Base is reloaded from JSON.
+		base.entries.Hidden.content_hash = undefined;
+		base.entries.Hidden.size = undefined;
 		const get = b.client.syncClient.getManifest.bind(b.client.syncClient);
 		const spy = vi.spyOn(b.client.syncClient, "getManifest");
-		expect(await read(base)).toEqual(expected);
+		expect(await read(base)).toStrictEqual(expected);
 		expect(spy).toHaveBeenCalledTimes(1);
 		for (const bad of ["missing", "identity"]) {
 			const stale = structuredClone(base);
