@@ -1134,7 +1134,7 @@ export class ReconcileSession {
 				(pathMode !== PATH_MODE_ENCRYPTED || canEncodePath(p)),
 		);
 		if (
-			head.unchanged &&
+			head.unchanged && !this.manifestRefetchForced &&
 			base &&
 			baseModeMatches &&
 			!baseStore.needsStatAudit && !scopeExpanded &&
@@ -1148,7 +1148,7 @@ export class ReconcileSession {
 		}
 
 		// 6. 构建完整 R（Head 未变且未要求强拉 → 服务端 root == Base root，用 Base entries 等价；
-		//    否则 GetManifest 下载完整 Manifest 并校验 root，§7.6）
+		//    否则 GetManifest 重建并校验完整 Manifest，§7.6）
 		let remoteEntries: Record<string, import("./types").Entry>;
 		let remoteRepairs: string[] = [];
 		const forceManifest = this.manifestRefetchForced;
@@ -1161,7 +1161,9 @@ export class ReconcileSession {
 			if (pathMode === PATH_MODE_ENCRYPTED) {
 				await indexPaths([...Object.keys(local.entries), ...(base ? Object.keys(base.entries) : [])], pathMode);
 			}
-			const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode);
+			const candidate = base && baseModeMatches && !forceManifest && !this.baseEpochStale() &&
+				base.device_id === settings.deviceId ? base : undefined;
+			const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode, candidate, () => this.checkActive());
 			remoteEntries = manifest.entries;
 			remoteRepairs = manifest.repairs ?? [];
 		}

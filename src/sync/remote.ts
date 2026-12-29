@@ -19,9 +19,10 @@ import { isSnapshotChanged, type RemoteClient } from "../remote-connect";
 import { transferUrl } from "../private-server";
 import { httpGetBytes, httpPutBytes } from "./direct-transfer";
 import { buildTree, type Entry } from "./merkle";
-import { decodeManifestEntries, PATH_MODE_ENCRYPTED } from "./path-codec";
+import { decodeManifestEntries, encodeEntries, PATH_MODE_ENCRYPTED } from "./path-codec";
 import { KIND_DIR } from "./types";
-import type { PutMutation } from "./types";
+import { MANIFEST_HEADER, manifestProof } from "./manifest-proof";
+import type { Snapshot, PutMutation } from "./types";
 
 // RemoteSnapshotConfig SnapshotRemote 只读客户端配置（鉴权头由 RemoteClient 内部拦截器注入）
 interface RemoteSnapshotConfig {
@@ -33,6 +34,8 @@ interface RemoteSnapshotConfig {
 // ManifestJson：GetManifest 解压后的 JSON 结构（字段可缺失，逐项校验后才使用）
 interface ManifestJson {
 	schema_version?: number;
+	from?: string | null;
+	proof?: string;
 	vault_id?: string;
 	revision?: string;
 	root_hash?: string;
@@ -128,44 +131,58 @@ export class SnapshotRemote {
 		return head;
 	}
 
-	/**
-	 * 下载完整 Manifest（gzip 解压 + 重建 Merkle 校验 root）。
-	 * 12015（SNAPSHOT_CHANGED）原样抛出，由 session 从新 Head 重试。
-	 */
-	async getManifest(expectedRevision: bigint, expectedRootHash: string, pathMode: number): Promise<RemoteManifest> {
-		const resp = await this.client.syncClient.getManifest({
-			vaultId: this.vaultId,
-			expectedRevision,
-			expectedRootHash,
-		});
-		const raw = await gunzip(resp.manifestJson);
-		let parsed: ManifestJson;
-		try {
-			// JSON.parse 的结果是 any：先落 unknown 再断言成协议结构，避免 any 扩散
-			const decoded: unknown = JSON.parse(new TextDecoder().decode(raw));
-			parsed = decoded as ManifestJson;
-		} catch {
-			throw new Error("manifest JSON 解析失败");
+	/** Only retry reconstruction errors. Network and CAS failures belong to Session. */
+	async getManifest(
+		expectedRevision: bigint, expectedRootHash: string, pathMode: number,
+		base?: Snapshot, checkActive?: () => void,
+	): Promise<RemoteManifest> {
+		const vaultId = this.vaultId;
+		const eligible = base && base.vault_id === String(vaultId) && (base.path_mode ?? 0) === pathMode &&
+			/^[1-9]\d{0,18}$/.test(base.base_revision) && BigInt(base.base_revision) < expectedRevision;
+		let offer = eligible ? base.base_revision + "." + base.base_root_hash : "full";
+		for (;;) {
+			checkActive?.();
+			if (vaultId !== this.vaultId) throw new Error("仓库绑定已变化");
+			const resp = await this.client.syncClient.getManifest({
+				vaultId, expectedRevision, expectedRootHash,
+			}, { headers: { [MANIFEST_HEADER]: offer } });
+			checkActive?.();
+			if (resp.revision !== expectedRevision || resp.rootHash !== expectedRootHash || vaultId !== this.vaultId)
+				throw new Error("清单与请求的快照不一致");
+			try {
+				const raw = await gunzip(resp.manifestJson);
+				const parsed = JSON.parse(new TextDecoder().decode(raw)) as ManifestJson;
+				if (parsed.vault_id !== String(vaultId) || parsed.revision !== String(expectedRevision) ||
+					parsed.root_hash !== expectedRootHash || !parsed.entries || typeof parsed.entries !== "object" ||
+					Array.isArray(parsed.entries)) throw new Error("清单范围无效");
+				let entries = parsed.entries;
+				if (parsed.schema_version === 3) {
+					if (parsed.from !== null) {
+						if (!base || offer === "full" || parsed.from !== offer) throw new Error("清单基线不匹配");
+						const clean = Object.create(null) as Record<string, Entry>;
+						for (const [path, entry] of Object.entries(base.entries)) {
+							const { local_mtime: _m, local_size: _s, out_of_scope: _o, ...wire } = entry;
+							clean[path] = wire;
+						}
+						entries = Object.assign(await encodeEntries(clean, pathMode), entries);
+					}
+					const proof = await manifestProof(parsed.vault_id, parsed.revision, expectedRootHash, pathMode, entries);
+					if (parsed.proof !== proof) throw new Error("清单完整性校验失败");
+				} else if (parsed.schema_version !== 2 || parsed.from !== undefined || parsed.proof !== undefined) {
+					throw new Error("清单格式不支持");
+				}
+				if (await buildTree(entries, pathMode === PATH_MODE_ENCRYPTED).rootHash !== expectedRootHash)
+					throw new Error("清单根摘要不匹配");
+				// Feed the planner and repair list in identical order on both paths.
+				const ordered = Object.create(null) as Record<string, Entry>;
+				for (const path of Object.keys(entries).sort()) ordered[path] = entries[path];
+				const decoded = await decodeManifestEntries(ordered, pathMode);
+				return { revision: expectedRevision, rootHash: expectedRootHash, vaultId: parsed.vault_id, ...decoded };
+			} catch (error) {
+				if (offer === "full") throw error;
+				offer = "full";
+			}
 		}
-		if (parsed.schema_version !== 2 || !parsed.entries) {
-			throw new Error("manifest 结构非法");
-		}
-		const encryptedPaths = pathMode === PATH_MODE_ENCRYPTED;
-		// root 必须在 token 口径下校验（v2 叶子含 enc_path），再解码成明文 entries
-		const { rootHash: computed } = buildTree(parsed.entries, encryptedPaths);
-		const root = await computed;
-		if (root !== resp.rootHash) {
-			// 服务端返回的 Manifest 与声明的 root 不符：拒绝本轮同步（spec §7.6）
-			throw new Error(`manifest root 校验失败：计算 ${root} ≠ 声明 ${resp.rootHash}`);
-		}
-		const decoded = await decodeManifestEntries(parsed.entries, pathMode);
-		return {
-			revision: resp.revision,
-			rootHash: resp.rootHash,
-			vaultId: parsed.vault_id ?? "",
-			entries: decoded.entries,
-			repairs: decoded.repairs,
-		};
 	}
 
 	/** 批量确认 Blob 存在性 */

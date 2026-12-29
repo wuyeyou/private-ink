@@ -41,14 +41,18 @@ export async function indexPaths(paths: Iterable<string>, mode: number): Promise
 
 /** 计算一批明文 entries 的远端 root（v1 原样；v2 先编码为 token+enc_path） */
 export async function treeRoot(entries: Record<string, Entry>, mode: number): Promise<string> {
-	if (!enabled(mode)) return buildTree(entries).rootHash;
+	return buildTree(await encodeEntries(entries, mode), enabled(mode)).rootHash;
+}
+
+export async function encodeEntries(entries: Record<string, Entry>, mode: number) {
+	if (!enabled(mode)) return entries;
 	const c = await cipher();
-	const encoded: Record<string, Entry> = {};
+	const encoded = Object.create(null) as Record<string, Entry>;
 	for (const [path, e] of Object.entries(entries)) {
 		const { key, encPath } = await c.encode(path);
 		encoded[key] = { ...e, enc_path: encPath };
 	}
-	return buildTree(encoded, true).rootHash;
+	return encoded;
 }
 
 /**

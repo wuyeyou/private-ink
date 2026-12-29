@@ -1,3 +1,4 @@
+import { gunzipSync, gzipSync } from "node:zlib";
 import { SyncState } from "../src/sync-state";
 import { deriveStatus } from "../src/settings";
 import { syncResultMessage } from "../src/sync-result";
@@ -1127,3 +1128,127 @@ it("does not send a prepared commit when unloaded during journal persistence", a
 	await b.sync();
 	expect(b.read("resume.md")).toBe("still local");
 });
+
+for (const encrypted of [false, true]) {
+	it("matches forced full pulls through moves, deletes and recreation, encrypted=" + encrypted, async () => {
+		const { a, b, vault } = await devices(encrypted ? "manifest-test-secret" : undefined);
+		const c = await mount(root, await pair(host.url, host.key, "full"), vault.vaultId);
+		const full = c.remote.getManifest.bind(c.remote);
+		vi.spyOn(c.remote, "getManifest").mockImplementation((r, h, m) => full(r, h, m));
+		const get = b.client.syncClient.getManifest.bind(b.client.syncClient);
+		const kinds: (string | null)[] = [];
+		vi.spyOn(b.client.syncClient, "getManifest").mockImplementation(async (...args) => {
+			const reply = await get(...args);
+			kinds.push(JSON.parse(gunzipSync(reply.manifestJson).toString()).from);
+			return reply;
+		});
+		async function compare() {
+			await a.sync();
+			const before = await a.remote.listSyncHistory();
+			await b.sync();
+			await c.sync();
+			expect(await a.remote.listSyncHistory()).toEqual(before);
+			expect(b.pendingStore.getPending()).toBeNull();
+			expect(c.pendingStore.getPending()).toBeNull();
+			const canonical = (device: typeof b) => Object.fromEntries(Object.entries(device.baseStore.getBase()!.entries)
+				.map(([path, entry]) => {
+					const { local_mtime: _m, local_size: _s, ...wire } = entry;
+					return [path, wire];
+				}));
+			expect(canonical(b)).toEqual(canonical(c));
+			expect(canonical(b)).toEqual(await a.manifest());
+			for (const device of [b, c]) {
+				expect(readdirSync(device.abs(""), { recursive: true, encoding: "utf8" })
+					.filter(p => !p.startsWith(".")).sort()).toEqual(readdirSync(a.abs(""), { recursive: true, encoding: "utf8" })
+					.filter(p => !p.startsWith(".")).sort());
+				for (const [p, e] of Object.entries(device.baseStore.getBase()!.entries)) {
+					if (e.kind === 1 && e.state === "active") expect(device.read(p)).toEqual(a.read(p));
+				}
+			}
+		}
+		a.write("static.md", "keep");
+		a.write("old.md", "first");
+		await compare();
+		const id = b.baseStore.getBase()!.entries["old.md"].file_id!;
+		a.write("old.md", "second");
+		await a.sync();
+		a.move("old.md", "dir/moved.md");
+		await compare();
+		expect(b.baseStore.getBase()!.entries["dir/moved.md"].file_id).toBe(id);
+		a.remove("dir/moved.md");
+		await compare();
+		expect(b.baseStore.getBase()!.entries["dir/moved.md"].state).toBe("deleted");
+		a.write("dir/moved.md", "second");
+		await compare();
+		expect(b.baseStore.getBase()!.entries["dir/moved.md"].file_id).not.toBe(id);
+		expect((await b.remote.listFileVersions(id)).versions.length).toBeGreaterThanOrEqual(3);
+		expect(kinds).toEqual([null, expect.any(String), expect.any(String), expect.any(String)]);
+	}, 30000);
+
+	it("rejects stale identity and damaged payloads, retries full once, encrypted=" + encrypted, async () => {
+		const { a, b } = await devices(encrypted ? "manifest-test-secret" : undefined);
+		b.settings.selective.excludedFolders = ["Hidden"];
+		a.write("Hidden/static.md", "keep");
+		a.write("x.md", "before");
+		await a.sync();
+		await b.sync();
+		const base = structuredClone(b.baseStore.getBase()!);
+		expect(base.entries["Hidden/static.md"].out_of_scope).toBe(true);
+		a.write("x.md", "after");
+		await a.sync();
+		const h = (await b.remote.getHead())!;
+		const read = (snapshot?: typeof base) => b.remote.getManifest(h.revision, h.rootHash, h.pathEncryptionVersion, snapshot);
+		const expected = await read();
+		const get = b.client.syncClient.getManifest.bind(b.client.syncClient);
+		const spy = vi.spyOn(b.client.syncClient, "getManifest");
+		expect(await read(base)).toEqual(expected);
+		expect(spy).toHaveBeenCalledTimes(1);
+		for (const bad of ["missing", "identity"]) {
+			const stale = structuredClone(base);
+			if (bad === "missing") delete stale.entries["Hidden/static.md"];
+			else stale.entries["Hidden/static.md"].file_id = "other";
+			spy.mockClear();
+			expect(await read(stale)).toEqual(expected);
+			expect(spy).toHaveBeenCalledTimes(2);
+		}
+		for (const field of ["from", "proof", "revision", "vault_id", "entries"]) {
+			spy.mockClear().mockImplementationOnce(async (...args) => {
+				const reply = await get(...args);
+				const payload = JSON.parse(gunzipSync(reply.manifestJson).toString());
+				payload[field] = field === "entries" ? {} : "wrong";
+				return { ...reply, manifestJson: gzipSync(JSON.stringify(payload)) };
+			});
+			expect(await read(base)).toEqual(expected);
+			expect(spy).toHaveBeenCalledTimes(2);
+		}
+		spy.mockClear().mockImplementation(async (...args) => ({ ...await get(...args), manifestJson: new Uint8Array() }));
+		await expect(read(base)).rejects.toThrow();
+		expect(spy).toHaveBeenCalledTimes(2);
+		expect(b.baseStore.getBase()).toEqual(base);
+		expect(b.read("x.md")).toBe("before");
+	});
+}
+
+it.skipIf(!process.env.INK_BENCH)("compares full and incremental bytes at the identical encrypted Head", async () => {
+	const { a, b } = await devices("manifest-benchmark-password");
+	for (let i = 0; i < 1000; i++) a.write("note-" + i + ".md", i + "\n" + "z".repeat(512));
+	await a.sync();
+	await b.sync();
+	const base = b.baseStore.getBase()!;
+	a.write("note-0.md", "changed");
+	await a.sync();
+	const head = (await b.remote.getHead())!;
+	const bytes: number[] = [];
+	const get = b.client.syncClient.getManifest.bind(b.client.syncClient);
+	vi.spyOn(b.client.syncClient, "getManifest").mockImplementation(async (...args) => {
+		const reply = await get(...args);
+		bytes.push(reply.manifestJson.length);
+		return reply;
+	});
+	const read = (snapshot?: typeof base) => b.remote.getManifest(head.revision, head.rootHash, head.pathEncryptionVersion, snapshot);
+	const full = await read();
+	expect(await read(base)).toEqual(full);
+	expect(bytes).toHaveLength(2);
+	expect(bytes[1]).toBeLessThan(bytes[0] / 10);
+	console.log("Encrypted manifest gzip bytes (full, delta)", bytes);
+}, 120000);
