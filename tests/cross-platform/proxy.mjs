@@ -17,6 +17,8 @@ http
         headers: req.headers,
       },
       (reply) => {
+        if (req.method === "POST" && req.url.endsWith("/GetManifest"))
+          fs.appendFileSync(file("pulls"), reply.headers["x-ink-manifest-kind"] === "delta" ? "D" : "F");
         if (
           active("commit") &&
           req.method === "POST" &&

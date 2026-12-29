@@ -22,6 +22,16 @@ from client import desktop as d
 sdk = Path(os.environ["ANDROID_HOME"])
 package = "md.obsidian"
 children = []
+previous = os.environ.get("INK_LAB_UPGRADE_FROM")
+version = json.loads(Path("manifest.json").read_text())["version"]
+
+
+def stage_plugin(target):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", target):
+        raise ValueError("Expected a local numeric release version")
+    with zipfile.ZipFile(f"dist/private-ink-{target}.zip") as z:
+        for name in ("main.js", "manifest.json", "styles.css"):
+            z.extract("private-ink/" + name, ROOT / "stage/.obsidian/plugins")
 
 
 def launch(name, command, **env):
@@ -44,6 +54,16 @@ def element(label, tap=True):
             tree = ET.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml"))
         except (ET.ParseError, sp.SubprocessError):
             return
+        # A force-stop just after vault creation can leave the recovery screen.
+        # Only reopen the exact disposable vault, then wait for the trust prompt.
+        if label == "Trust author and enable plugins":
+            nodes = {el.get("text"): el for el in tree.iter("node")}
+            if "InkLab" in nodes and "Open vault" in nodes and label not in nodes and any(
+                "didn't finish opening" in (text or "") for text in nodes
+            ):
+                x, y, r, b = map(int, re.findall(r"\d+", nodes["Open vault"].get("bounds")))
+                adb("shell", "input", "tap", str((x + r) // 2), str((y + b) // 2))
+                return
         for el in tree.iter("node"):
             if label in [el.get(k) for k in ("text", "content-desc", "class")]:
                 return map(int, re.findall(r"\d+", el.get("bounds")))
@@ -105,9 +125,7 @@ def setup():
     plugins = conf / "plugins"
     probe = plugins / "ink-lab"
     probe.mkdir(parents=True)
-    version = json.loads(Path("manifest.json").read_text())["version"]
-    with zipfile.ZipFile(f"dist/private-ink-{version}.zip") as z:
-        z.extractall(plugins)
+    stage_plugin(version)
     (plugins / "private-ink/data.json").write_text('{"autoSync":false}')
     (conf / "community-plugins.json").write_text('["private-ink","ink-lab"]')
     (probe / "manifest.json").write_text(
@@ -180,12 +198,14 @@ def setup():
     )
     stop()
     adb("shell", "rm", PHONE + "/Welcome.md")
+    if previous:
+        stage_plugin(previous)
     adb("push", str(conf), PHONE + "/")
     start()
     element("Trust author and enable plugins")
     for c in (d, a):
         state = c("status")
-        assert state["version"] == version and state["mobile"] == (c == a)
+        assert state["version"] == (previous if previous and c == a else version) and state["mobile"] == (c == a)
     print("hosts ready")
 
 
@@ -193,7 +213,14 @@ def run():
     setup()
     from scenarios import exercise
 
-    exercise(start, stop, element, "--smoke" in sys.argv)
+    def upgrade():
+        stage_plugin(version)
+        for name in ("main.js", "manifest.json", "styles.css"):
+            path = ".obsidian/plugins/private-ink/" + name
+            adb("push", str(ROOT / "stage" / path), PHONE + "/" + path)
+        return version
+
+    exercise(start, stop, element, "--smoke" in sys.argv, upgrade if previous else None)
     for child in children:
         if child.poll() is None:
             print(

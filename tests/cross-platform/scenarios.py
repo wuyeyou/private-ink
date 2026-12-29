@@ -50,7 +50,7 @@ def equal(expected):
     return left["ids"]
 
 
-def exercise(start, stop, element, smoke):
+def exercise(start, stop, element, smoke, upgrade):
     name = "Cross.md"
     first = b"# Private Ink\n\nLinux to Android\n"
     second = first + b"\nAndroid to Linux\n"
@@ -83,10 +83,10 @@ def exercise(start, stop, element, smoke):
         capture("android" if c == a else "desktop", c.side)
     if smoke:
         return
-    more(start, stop, element, expected, name, fid)
+    more(start, stop, element, expected, name, fid, upgrade)
 
 
-def more(start, stop, element, expected, name, fid):
+def more(start, stop, element, expected, name, fid, upgrade):
     import json
 
     def saved():
@@ -107,12 +107,18 @@ def more(start, stop, element, expected, name, fid):
     expected[new] = expected.pop(name) + b"\nOffline Android\n"
     a("write", name, expected[new].decode())
     wait(saved)
+    prior = a("status") if upgrade else None
     stop()
+    target = upgrade() if upgrade else None
     d("move", name, new)
     sync(d)
     offline.unlink()
     start()
-    a("status")
+    current = a("status")
+    if prior:
+        assert current["version"] == target and prior["version"] != target
+        assert all(current[k] == prior[k] for k in ("device", "vault"))
+        print("Android upgrade", prior["version"], target)
     sync(a)
     assert equal(expected)[new] == fid
     assert a("history", fid) >= 3
@@ -125,6 +131,15 @@ def more(start, stop, element, expected, name, fid):
         a("binary", path, base64.b64encode(expected[path]).decode())
     sync(a)
     equal(expected)
+    # Force a partial update while unchanged encrypted entries remain.
+    pulls = ROOT / "pulls"
+    prior_pulls = pulls.read_text()
+    expected[new] += b"verified delta\n"
+    d("write", new, expected[new].decode())
+    sync(d)
+    assert equal(expected)[new] == fid
+    assert pulls.read_text() == prior_pulls + "D"
+    print("Android received encrypted delta OK")
     d("delete", "test.pdf")
     del expected["test.pdf"]
     equal(expected)

@@ -39,3 +39,9 @@ sh tests/cross-platform/run.sh
 - WebView 在系统设置页上可能无法通过主文档 innerText 找到可见文本。优先观察 Android 无障碍节点并按真实 bounds 定位，不能假设固定坐标。所有屏幕截图均为临时设备或临时桌面页面的原始截图。
 
 每次执行的 result.txt 记录 PASS 或失败的异常类型，steps.log 仅记录单调时钟、端点及操作名。以进程退出码为最终依据，若环境准备失败可能只留下终端输出。不要把 adb 或 Obsidian 原始调试日志打包分享。测试目录中的探针不能复制到正式库，它具有创建、移动和删除测试文件的能力。
+
+### 增量和覆盖升级
+
+完整模式会在保留图片和其他条目的情况下从桌面更新一篇笔记，核对 Android 代理只观察到一次增量清单响应且没有全量重试，并核对文件、身份和未决状态。代理仅计数，不写请求头或路径。故障注入与真实增量响应的逐字段验证见 tests/private-sync.test.ts。
+
+可选升级演练要求本地已有可信的 dist/private-ink-0.2.5.zip。在项目根目录运行 `INK_LAB_UPGRADE_FROM=0.2.5 sh tests/cross-platform/run.sh`，不要附加 --smoke。桌面及服务端使用当前构建，Android 从旧版开始。旧版离线编辑落盘并强停后，仅推送新版 main.js、styles.css 和 manifest.json 到一次性设备。重启后核对版本、设备 ID、绑定、正文、文件 ID 和历史，并继续其余完整场景。该操作不涉及线上 BRAT 下载。
