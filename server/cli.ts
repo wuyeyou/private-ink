@@ -1,3 +1,4 @@
+import { ServerStats } from "./stats";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { start } from "./index";
@@ -18,7 +19,7 @@ async function main() {
 		const port = Number(process.env.INK_PORT || 8732);
 		const url = process.env.INK_URL;
 		if (url && !/^https:\/\/[a-zA-Z0-9.:-]+\/api$/.test(url)) throw Error("Invalid INK_URL");
-		const host = await start(dir, port, url);
+		const host = await start(dir, port, url, new ServerStats(line => console.log(line)));
 		process.once("SIGTERM", () => void host.close());
 		return;
 	}

@@ -1,3 +1,4 @@
+import { ServerStats } from "../server/stats";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -215,6 +216,9 @@ it("shares only in-flight compression of the same vault and revision", async () 
 });
 
 it("indexes encrypted tombstone repairs even without history rows and falls back after restart", async () => {
+	const lines: string[] = [];
+	const stats = new ServerStats(line => lines.push(line));
+	api = syncService(db, () => undefined, fail, 1024n, stats);
 	const cipher = await PathCrypto.create(new Uint8Array(32).fill(7));
 	const fixed = await cipher.encode("doc.md");
 	const stale = await cipher.encode("other.md");
@@ -238,13 +242,38 @@ it("indexes encrypted tombstone repairs even without history rows and falls back
 		} : undefined);
 		return JSON.parse(gunzipSync(reply.manifestJson).toString());
 	};
-	const [delta, legacy, full] = await Promise.all([fetch(offer), fetch(), fetch("full")]);
+	const [delta, legacy, full, shared] = await Promise.all([fetch(offer), fetch(), fetch("full"), fetch(offer)]);
+	expect(shared).toEqual(delta);
 	expect(delta.from).toBe(offer);
 	expect(delta.entries).toEqual({ [fixed.key]: { ...old, enc_path: fixed.encPath } });
 	expect(full.proof).toBe(delta.proof);
 	expect(legacy.schema_version).toBe(2);
 	expect(legacy.entries).toEqual(full.entries);
 	expect((await fetch("1." + target)).from).toBeNull();
-	api = syncService(db, () => undefined, fail, 1024n);
+	api = syncService(db, () => undefined, fail, 1024n, stats);
 	expect(await fetch(offer)).toEqual(full);
+	stats.flush();
+	expect(JSON.parse(lines[0])).toMatchObject({ legacy: 1, explicit: 1, shared: 1, delta: 2, cold: 1, mismatch: 1, builds: 5 });
+	expect(lines[0]).not.toContain(prior);
+	expect(lines[0]).not.toContain(fixed.encPath);
+});
+
+it("accounts shared manifest payloads per response and compression once across an interval boundary", async () => {
+	const lines: string[] = [];
+	const stats = new ServerStats(line => lines.push(line));
+	api = syncService(db, () => undefined, fail, 1024n, stats);
+	const req = create(GetManifestRequestSchema, head());
+	const ctx = () => ({ requestHeader: new Headers(), responseHeader: new Headers() });
+	const x = ctx(), y = ctx();
+	const first = api.getManifest(req, x);
+	const second = api.getManifest(req, y);
+	stats.flush();
+	const [a,b] = await Promise.all([first, second]);
+	stats.flush();
+	expect(x.responseHeader.get("x-ink-manifest-kind")).toBe("full");
+	expect(y.responseHeader.get("x-ink-manifest-kind")).toBe("full");
+	expect(a.manifestJson).toBe(b.manifestJson);
+	expect(lines.map(line => JSON.parse(line)).reduce((n, row) => n + (row.legacy ?? 0), 0)).toBe(2);
+	expect(JSON.parse(lines.at(-1)!)).toMatchObject({ builds: 1, shared: 1, fullBytes: a.manifestJson.byteLength * 2 });
+	expect(lines.join("")).not.toContain(String(vaultId));
 });

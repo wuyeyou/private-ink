@@ -9,15 +9,15 @@ it("refuses gaps, evictions, foreign vaults and oversize commits", () => {
 	const add = (revision: bigint, paths = new Set(["doc"])) => w.record({ vault: 1n, revision, priorRoot, paths });
 	const offer = "1." + priorRoot;
 	add(2n);
-	expect(w.paths(2n, 2n, offer)).toBeUndefined();
+	expect(w.paths(2n, 2n, offer)).toBe("cold");
 	expect(w.paths(1n, 2n, offer)).toEqual(new Set(["doc"]));
 	add(4n);
-	expect(w.paths(1n, 4n, offer)).toBeUndefined();
+	expect(w.paths(1n, 4n, offer)).toBe("gap");
 	for (let i = 5n; i <= 261n; i++) add(i);
-	expect(w.paths(1n, 261n, "4." + priorRoot)).toBeUndefined();
+	expect(w.paths(1n, 261n, "4." + priorRoot)).toBe("outside");
 	expect(w.paths(1n, 261n, "5." + priorRoot)).toEqual(new Set(["doc"]));
 	add(262n, new Set(Array.from({ length: 4097 }, (_, i) => String(i))));
-	expect(w.paths(1n, 262n, "261." + priorRoot)).toBeUndefined();
+	expect(w.paths(1n, 262n, "261." + priorRoot)).toBe("cold");
 });
 
 it("binds identity, tombstone kind, path ciphertext and scope independently of root", async () => {

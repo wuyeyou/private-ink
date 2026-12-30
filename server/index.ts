@@ -1,3 +1,4 @@
+import { ServerStats } from "./stats";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -23,7 +24,7 @@ import { UserService } from "../src/gen/proto/user/user.ext_pb";
 import { fail, open, reset, sessions, token } from "./auth";
 import { syncService, requireVault, requireReference } from "./sync";
 
-export async function start(dir: string, port = 8732, publicUrl?: string) {
+export async function start(dir: string, port = 8732, publicUrl?: string, stats = new ServerStats()) {
 	const db = open(dir),
 		auth = sessions(db);
 	const key = db.prepare("SELECT 1 FROM pairing").get() ? "" : reset(db);
@@ -74,6 +75,7 @@ export async function start(dir: string, port = 8732, publicUrl?: string) {
 				try {
 					return await next(req);
 				} catch (e) {
+					if (req.method.name === "GetManifest") stats.add("manifestErrors");
 					if (e instanceof ConnectError) throw e;
 					console.error("RPC failed", req.method.name, (e as { code?: string })?.code);
 					throw new ConnectError("服务器处理失败", Code.Internal);
@@ -83,7 +85,7 @@ export async function start(dir: string, port = 8732, publicUrl?: string) {
 		routes(router) {
 			router.service(UserService, auth.service);
 			router.service(SyncService, {
-				...syncService(db, size, fail, max),
+				...syncService(db, size, fail, max, stats),
 				hasBlobs({ vaultId, hashes }) {
 					requireVault(db, vaultId, fail);
 					return { existing: hashes.filter((h) => size(h) !== undefined) };
@@ -129,6 +131,11 @@ export async function start(dir: string, port = 8732, publicUrl?: string) {
 				!db.prepare("SELECT 1 FROM devices WHERE id=?").get(g.device)
 			)
 				return end(403);
+			res.once("close", () => {
+				if (res.writableFinished && res.statusCode === 200)
+					stats.add(g.method === "GET" ? "downloadBytes" : "uploadBytes", g.bytes);
+				else stats.add("transferErrors");
+			});
 			const file = path(g.hash);
 			if (g.method === "GET") {
 				res.setHeader("Content-Type", "application/octet-stream");
@@ -179,6 +186,7 @@ export async function start(dir: string, port = 8732, publicUrl?: string) {
 	server.listen(port, "127.0.0.1");
 	await once(server, "listening");
 	url = publicUrl ?? "http://127.0.0.1:" + (server.address() as { port: number }).port + "/api";
+	const summary = setInterval(() => stats.flush(), 3600000).unref();
 	const timer = setInterval(() => {
 		for (const [k, g] of grants) if (g.expiry <= Date.now()) grants.delete(k);
 	}, 60000).unref();
@@ -187,9 +195,11 @@ export async function start(dir: string, port = 8732, publicUrl?: string) {
 		key,
 		async close() {
 			clearInterval(timer);
+			clearInterval(summary);
 			server.close();
 			server.closeAllConnections();
 			await once(server, "close");
+			stats.flush();
 			db.close();
 		},
 	};

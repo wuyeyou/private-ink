@@ -1,3 +1,4 @@
+import type { ManifestKind, ServerStats } from "./stats";
 import { ManifestWindow } from "./manifest-window";
 import { MANIFEST_HEADER, manifestProof } from "../src/sync/manifest-proof";
 import { Buffer } from "node:buffer";
@@ -192,12 +193,12 @@ function applyMutations(req: CommitSnapshotRequest, entries: Entries, pathMode: 
 	return { touched, changes, owners };
 }
 
-export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint | undefined, fail: Fail, maxFileSizeBytes: bigint) {
+export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint | undefined, fail: Fail, maxFileSizeBytes: bigint, stats?: ServerStats) {
 	db.exec(schema);
 	const vault = (id: bigint) => requireVault(db, id, fail);
 	// Keep at most one serialized manifest in compression. No cache survives completion.
-	const window = new ManifestWindow();
-	let pending: { offer: string; vaultId: bigint; revision: bigint; rootHash: string; bytes: Promise<Buffer> } | undefined;
+	const window = new ManifestWindow(stats);
+	let pending: { kind: ManifestKind; offer: string; vaultId: bigint; revision: bigint; rootHash: string; bytes: Promise<Buffer> } | undefined;
 	const entries = (id: bigint) => readEntries(db, id);
 	const save = db.prepare("INSERT OR REPLACE INTO entries(vault,path,data) VALUES (?,?,?)");
 	function uniqueName(raw: string, id = 0n) {
@@ -287,6 +288,8 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 		},
 		getVaultHead(req) {
 			const { vaultId, revision, rootHash, encrypted, keyVersion, pathEncryptionVersion } = vault(req.vaultId);
+			stats?.add("heads");
+			if (req.knownRevision === revision && req.knownRootHash === rootHash) stats?.add("unchanged");
 			return { vaultId, revision, rootHash, encrypted, keyVersion, pathEncryptionVersion, maxFileSizeBytes,
 				unchanged: req.knownRevision === revision && req.knownRootHash === rootHash };
 		},
@@ -294,17 +297,30 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 			const offer = ctx?.requestHeader.get(MANIFEST_HEADER) ?? "";
 			const { vaultId } = req;
 			const { revision, rootHash, pathEncryptionVersion } = expected(db, req, fail);
+			const reply = async (job: NonNullable<typeof pending>, shared = false) => {
+				const manifestJson = await job.bytes;
+				const delta = job.kind === "delta";
+				ctx?.responseHeader?.set("x-ink-manifest-kind", delta ? "delta" : "full");
+				if (shared) stats?.add("shared");
+				stats?.add(job.kind);
+				stats?.add(delta ? "deltaBytes" : "fullBytes", manifestJson.byteLength);
+				return { revision, rootHash, manifestJson };
+			};
 			while (pending) {
-				if (pending.offer === offer && pending.vaultId === vaultId && pending.revision === revision && pending.rootHash === rootHash)
-					return { revision, rootHash, manifestJson: await pending.bytes };
+				if (pending.offer === offer && pending.vaultId === vaultId && pending.revision === revision && pending.rootHash === rootHash) {
+					return reply(pending, true);
+				}
 				await pending.bytes.catch(() => undefined);
 				expected(db, req, fail); // A different snapshot may have committed while waiting.
 			}
 			// Capture the rows and Head in the same synchronous turn, before yielding to zlib.
+			const started = performance.now();
 			const all = entries(vaultId);
 			const paths = window.paths(vaultId, revision, offer);
-			const partial = paths && paths.size < Object.keys(all).length && [...paths].every(p => Object.hasOwn(all, p));
-			ctx?.responseHeader?.set("x-ink-manifest-kind", partial ? "delta" : "full");
+			const kind: ManifestKind = !offer ? "legacy" : offer === "full" ? "explicit" :
+				typeof paths === "string" ? paths : paths.size >= Object.keys(all).length ? "all" :
+				[...paths].every(p => Object.hasOwn(all, p)) ? "delta" : "missing";
+			const partial = kind === "delta" && typeof paths !== "string";
 			const bytes = (async () => {
 				const scope = { vault_id: String(vaultId), revision: String(revision), root_hash: rootHash };
 				if (!offer) return compress(JSON.stringify({ schema_version: SCHEMA_VERSION, ...scope, entries: all }));
@@ -314,9 +330,12 @@ export function syncService(db: DatabaseSync, blobSize: (hash: string) => bigint
 					entries: partial ? Object.fromEntries([...paths].map(p => [p, all[p]])) : all,
 				}));
 			})();
-			pending = { offer, vaultId, revision, rootHash, bytes };
+			pending = { kind, offer, vaultId, revision, rootHash, bytes };
 			try {
-				return { revision, rootHash, manifestJson: await bytes };
+				const result = await reply(pending);
+				stats?.add("builds");
+				stats?.add("buildMs", Math.round(performance.now() - started));
+				return result;
 			} finally {
 				pending = undefined;
 			}
