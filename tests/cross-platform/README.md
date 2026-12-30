@@ -45,3 +45,5 @@ sh tests/cross-platform/run.sh
 完整模式会在保留图片和其他条目的情况下从桌面更新一篇笔记，核对 Android 代理只观察到一次增量清单响应且没有全量重试，并核对文件、身份和未决状态。代理仅计数，不写请求头或路径。故障注入与真实增量响应的逐字段验证见 tests/private-sync.test.ts。
 
 可选升级演练要求本地已有可信的 dist/private-ink-0.2.5.zip。在项目根目录运行 `INK_LAB_UPGRADE_FROM=0.2.5 sh tests/cross-platform/run.sh`，不要附加 --smoke。桌面及服务端使用当前构建，Android 从旧版开始。旧版离线编辑落盘并强停后，仅推送新版 main.js、styles.css 和 manifest.json 到一次性设备。重启后核对版本、设备 ID、绑定、正文、文件 ID 和历史，并继续其余完整场景。该操作不涉及线上 BRAT 下载。
+
+0.3.1 的升级验收使用 `INK_LAB_UPGRADE_FROM=0.3.0 sh tests/cross-platform/run.sh`。完整模式核对代理观察到的增量与 Android 本机收到、已应用计数分别增加一次，检查热重载后保留统计。两端通过测试探针打开真实设置页，点击统计摘要，检查展开宽度和横向溢出，保存 diagnostics-D.png 和 diagnostics-A.png，再点击重置并核对计数。桌面通过调试连接保持 1280×800 视口，避免仅截屏时改变布局。图片包含临时设备信息，请勿上传。

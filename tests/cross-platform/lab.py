@@ -54,6 +54,20 @@ def element(label, tap=True):
             tree = ET.fromstring(adb("exec-out", "cat", "/sdcard/ui.xml"))
         except (ET.ParseError, sp.SubprocessError):
             return
+        # On a busy host the API 35 emulator can show system dialogs at boot.
+        if label == "Create a vault" and any(
+            el.get("text") == "System UI isn't responding" for el in tree.iter("node")
+        ):
+            for el in tree.iter("node"):
+                if el.get("text") == "Wait":
+                    x, y, r, b = map(int, re.findall(r"\d+", el.get("bounds")))
+                    adb("shell", "input", "tap", str((x + r) // 2), str((y + b) // 2))
+                    return
+        if label == "Create a vault" and any(
+            el.get("text") == "Bluetooth keeps stopping" for el in tree.iter("node")
+        ):
+            adb("shell", "input", "keyevent", "BACK")
+            return
         # A force-stop just after vault creation can leave the recovery screen.
         # Only reopen the exact disposable vault, then wait for the trust prompt.
         if label == "Trust author and enable plugins":
@@ -206,6 +220,10 @@ def setup():
     for c in (d, a):
         state = c("status")
         assert state["version"] == (previous if previous and c == a else version) and state["mobile"] == (c == a)
+    # The headless default is only 200x150. Keep the screenshot viewport
+    # active while measuring layout, including between captures.
+    port = (profile / "DevToolsActivePort").read_text().splitlines()[0]
+    launch("viewport.log", ["node", HERE / "capture.mjs", port, "--viewport"])
     print("hosts ready")
 
 

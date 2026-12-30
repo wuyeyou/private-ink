@@ -1,6 +1,6 @@
 import base64
 
-from client import ROOT, capture, read, wait
+from client import PHONE, ROOT, adb, capture, read, settings_viewport, wait
 from client import android as a
 from client import desktop as d
 
@@ -45,7 +45,18 @@ def equal(expected):
     )
     assert left["ids"] == right["ids"]
     for path, content in expected.items():
-        assert read("A", path) == read("D", path) == content, path
+        mobile, desktop = read("A", path), read("D", path)
+        if mobile != content or desktop != content:
+            # A second independent read distinguishes ADB stdout problems from
+            # divergent vaults. Never convert an observed mismatch into a pass.
+            check = ROOT / "check.bin"
+            adb("pull", PHONE + "/" + path, str(check))
+            raise AssertionError(path, {
+                "android_matches": mobile == content,
+                "desktop_matches": desktop == content,
+                "pull_matches": check.read_bytes() == content,
+                "lengths": (len(mobile), len(desktop), len(content)),
+            })
     print("verified", sorted(expected))
     return left["ids"]
 
@@ -134,11 +145,15 @@ def more(start, stop, element, expected, name, fid, upgrade):
     # Force a partial update while unchanged encrypted entries remain.
     pulls = ROOT / "pulls"
     prior_pulls = pulls.read_text()
+    before_stats = a("stats")
     expected[new] += b"verified delta\n"
     d("write", new, expected[new].decode())
     sync(d)
     assert equal(expected)[new] == fid
     assert pulls.read_text() == prior_pulls + "D"
+    stats = a("stats")
+    assert stats["applied"] == before_stats["applied"] + 1
+    assert stats["delta"] == before_stats["delta"] + 1 and not stats["invalid"]
     print("Android received encrypted delta OK")
     d("delete", "test.pdf")
     del expected["test.pdf"]
@@ -148,12 +163,14 @@ def more(start, stop, element, expected, name, fid, upgrade):
         assert a("reload")
         cur = a("status")
         assert all(cur[k] == old[k] for k in ("device", "vault"))
+    assert a("stats")["applied"] >= stats["applied"]
     print("reload OK")
     commits = ROOT / "commits"
     before = commits.stat().st_size
     (ROOT / "reload").touch()
     expected["Reload.md"] = b"must survive reload"
     a("write", "Reload.md", expected["Reload.md"].decode())
+    assert read("A", "Reload.md") == expected["Reload.md"], "before reload upload"
     a("start")
     wait((ROOT / "blocked").exists, 20)
     assert a("handover")
@@ -169,12 +186,15 @@ def more(start, stop, element, expected, name, fid, upgrade):
     (ROOT / "pause").touch()
     expected["Upload.md"] = b"upload interrupted\n" * 500
     a("write", "Upload.md", expected["Upload.md"].decode())
+    assert read("A", "Upload.md") == expected["Upload.md"], "before interrupted upload"
     a("start")
     wait((ROOT / "partial").exists, 20)
     stop()
+    assert read("A", "Upload.md") == expected["Upload.md"], "after force-stop"
     (ROOT / "pause").unlink()
     start()
     a("status")
+    assert read("A", "Upload.md") == expected["Upload.md"], "after restart before manual sync"
     sync(a)
     equal(expected)
     print("partial upload recovered")
@@ -245,6 +265,18 @@ def more(start, stop, element, expected, name, fid, upgrade):
     expected.update({"Auto.md": b"offline", "Other.md": b"online"})
     equal(expected)
     print("automatic recovery OK")
+    def check_stats(client):
+        info = client("diagnostics")
+        print("diagnostics", client.side, info)
+        assert info["width"] > 0 and info["overflow"] <= 1 and info["rows"] >= 7
+        capture("diagnostics-" + client.side, client.side, "settings")
+        cleared = client("reset-stats")
+        assert not any(cleared[k] for k in ("applied", "bytes", "delta", "full"))
+        client("close")
+
+    with settings_viewport():
+        check_stats(d)
+    check_stats(a)
     for page, label in [
         ("sync-history", "同步历史"),
         ("deleted-files", "已删除的文件"),

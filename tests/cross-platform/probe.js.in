@@ -138,8 +138,34 @@ module.exports = class extends Plugin {
         if (name) p.poller.start();
         else p.poller.stop();
         return;
+      case "stats":
+        return s.diagnostics.snapshot();
+      case "diagnostics": {
+        if (Platform.isAndroidApp) p.settingTab.openInSystemSettings();
+        const panel = () => p.settingTab.view.sectionEls.get("diagnostics")?.querySelector(".ink-sync-stats");
+        let stable = 0;
+        await until(() => {
+          const current = panel();
+          if (!current?.isConnected) return false;
+          if (!current.open) current.querySelector("summary").click();
+          current.scrollIntoView({ block: "center", behavior: "instant" });
+          if (!current.querySelector(".ink-stat-row") || !current.clientWidth) {
+            stable = 0;
+            return false;
+          }
+          return ++stable >= 5;
+        });
+        const el = panel();
+        const rect = el.getBoundingClientRect();
+        return { overflow: el.scrollWidth - el.clientWidth, width: rect.width,
+          rows: el.querySelectorAll(".ink-stat-row").length };
+      }
+      case "reset-stats":
+        p.settingTab.view.sectionEls.get("diagnostics").querySelector(".ink-stat-actions button:last-child").click();
+        return s.diagnostics.snapshot();
       case "settings":
         p.settingTab.openInSystemSettings();
+        await until(() => p.settingTab.view.sectionEls.get("diagnostics")?.isConnected);
         return;
       case "command":
         return this.app.commands.executeCommandById(id + ":" + name);

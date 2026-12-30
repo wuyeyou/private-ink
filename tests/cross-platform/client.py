@@ -1,5 +1,6 @@
 """Control only our two disposable vaults. Never send commands to a default ADB device."""
 
+import contextlib
 import json
 import os
 import secrets
@@ -38,18 +39,28 @@ def read(side, path):
     return (DESK / path).read_bytes()
 
 
-def capture(name, side="A"):
+def desktop_port():
+    return (ROOT / "host/.config/obsidian/DevToolsActivePort").read_text().splitlines()[0]
+
+
+@contextlib.contextmanager
+def settings_viewport():
+    # Obsidian 1.16.2 renders Linux settings in a separate about:blank window.
+    desktop("settings")
+    with subprocess.Popen(["node", HERE / "capture.mjs", desktop_port(), "--viewport", "settings"]) as child:
+        try:
+            yield
+        finally:
+            child.terminate()
+
+
+def capture(name, side="A", target="main"):
     dest = OUT / (name + ".png")
     if side == "A":
         dest.write_bytes(adb("exec-out", "screencap", "-p"))
     else:
-        port = (
-            (ROOT / "host/.config/obsidian/DevToolsActivePort")
-            .read_text()
-            .splitlines()[0]
-        )
         subprocess.run(
-            ["node", HERE / "capture.mjs", port, dest], check=True, timeout=15
+            ["node", HERE / "capture.mjs", desktop_port(), dest, target], check=True, timeout=15
         )
     assert dest.read_bytes().startswith(b"\x89PNG")
 
