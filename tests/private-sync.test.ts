@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ServerStats } from "../server/stats";
 import { start } from "../server/index";
 import { createVaultKey, BLOB_OVERHEAD_BYTES, wrapDekWithPassword, WrongPasswordError } from "../src/crypto/vault-crypto";
 import { openForLocal, vaultKeys } from "../src/crypto/vault-key-store";
@@ -27,10 +28,14 @@ import { resetPlatform, setPlatform, setRequestUrlHandler } from "./obsidian-stu
 
 let root: string;
 let host: Awaited<ReturnType<typeof start>>;
+let counters: ServerStats;
+let summary: string;
 
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "private-ink-e2e-"));
-	host = await start(join(root, "server"), 0);
+	summary = "";
+	counters = new ServerStats(line => { summary = line; });
+	host = await start(join(root, "server"), 0, undefined, counters);
 	// In desktop mode bridge only the missing Obsidian requestUrl API.
 	setRequestUrlHandler(async ({ url, method, headers, body }) => {
 		expect(new URL(url).origin).toBe(new URL(host.url).origin);
@@ -1256,3 +1261,51 @@ it.skipIf(!process.env.INK_BENCH)("compares full and incremental bytes at the id
 	expect(bytes[1]).toBeLessThan(bytes[0] / 10);
 	console.log("Encrypted manifest gzip bytes (full, delta)", bytes);
 }, 120000);
+
+it("counts only applied pulls and accurately measures fallback after a damaged delta", async () => {
+	const { a, b } = await devices("diagnostics-test-password");
+	a.write("sensitive-note.md", "private-content");
+	a.write("stable.md", "stable");
+	await a.sync();
+	await b.sync();
+	const stats = b.session.diagnostics;
+	expect(stats.snapshot()).toMatchObject({ first: 1, fullApplied: 1 });
+	await b.sync();
+	expect(stats.snapshot().idle).toBe(1);
+	stats.reset();
+	const get = b.client.syncClient.getManifest.bind(b.client.syncClient);
+	let bytes = 0;
+	let failures = 1;
+	vi.spyOn(b.client.syncClient, "getManifest").mockImplementation(async (...args) => {
+		const reply = await get(...args);
+		if (failures-- > 0) {
+			const parsed = JSON.parse(gunzipSync(reply.manifestJson).toString());
+			parsed.proof = "bad";
+			reply.manifestJson = gzipSync(JSON.stringify(parsed));
+		}
+		bytes += reply.manifestJson.byteLength;
+		return reply;
+	});
+	a.write("sensitive-note.md", "second");
+	await a.sync();
+	await b.sync();
+	expect(b.read("sensitive-note.md")).toBe("second");
+	expect(stats.snapshot()).toMatchObject({ delta: 1, invalid: 1, applied: 0, full: 1, fullApplied: 1, retry: 1, bytes });
+	a.write("sensitive-note.md", "third");
+	await a.sync();
+	await b.sync();
+	expect(stats.snapshot()).toMatchObject({ delta: 2, invalid: 1, applied: 1, bytes });
+	a.write("sensitive-note.md", "fourth");
+	await a.sync();
+	failures = 2;
+	await b.session.requestManualRun();
+	expect(b.read("sensitive-note.md")).toBe("third");
+	expect(stats.snapshot()).toMatchObject({ delta: 3, invalid: 2, applied: 1, full: 2, fullApplied: 1, fullFailed: 1, bytes });
+	expect(Object.values(stats.snapshot()).every(Number.isFinite)).toBe(true);
+	counters.flush();
+	const report = JSON.parse(summary);
+	expect(report.delta).toBe(3);
+	expect(report.uploadBytes).toBeGreaterThan(0);
+	expect(report.downloadBytes).toBeGreaterThan(0);
+	expect(summary).not.toMatch(/sensitive|private-content|password|\.md/);
+});

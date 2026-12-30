@@ -1,3 +1,4 @@
+import type { RoundStats } from "./diagnostics";
 // Snapshot Fetcher（spec §7.6/§11）：Head / 完整 Manifest / Blob / Commit unary RPC。
 // - GetManifest 收到 gzip 压缩的 manifest_json，解压后重建 Merkle Tree 校验
 //   root hash == 响应 root hash，不符拒绝本轮同步（spec §7.6）
@@ -134,11 +135,12 @@ export class SnapshotRemote {
 	/** Only retry reconstruction errors. Network and CAS failures belong to Session. */
 	async getManifest(
 		expectedRevision: bigint, expectedRootHash: string, pathMode: number,
-		base?: Snapshot, checkActive?: () => void,
+		base?: Snapshot, checkActive?: () => void, stats?: RoundStats,
 	): Promise<RemoteManifest> {
 		const vaultId = this.vaultId;
 		const eligible = base && base.vault_id === String(vaultId) && (base.path_mode ?? 0) === pathMode &&
 			/^[1-9]\d{0,18}$/.test(base.base_revision) && BigInt(base.base_revision) < expectedRevision;
+		let retry = false;
 		let offer = eligible ? base.base_revision + "." + base.base_root_hash : "full";
 		for (;;) {
 			checkActive?.();
@@ -147,11 +149,18 @@ export class SnapshotRemote {
 				vaultId, expectedRevision, expectedRootHash,
 			}, { headers: { [MANIFEST_HEADER]: offer } });
 			checkActive?.();
-			if (resp.revision !== expectedRevision || resp.rootHash !== expectedRootHash || vaultId !== this.vaultId)
+			stats?.bytes(resp.manifestJson.byteLength);
+			if (resp.revision !== expectedRevision || resp.rootHash !== expectedRootHash || vaultId !== this.vaultId) {
+				stats?.failed("scope", offer === "full");
 				throw new Error("清单与请求的快照不一致");
+			}
+			let kind: "unknown" | "delta" | "full" = "unknown";
 			try {
 				const raw = await gunzip(resp.manifestJson);
 				const parsed = JSON.parse(new TextDecoder().decode(raw)) as ManifestJson;
+				if (parsed?.schema_version === 3 && typeof parsed.from === "string") kind = "delta";
+				else if (parsed?.schema_version === 2 || (parsed?.schema_version === 3 && parsed.from === null)) kind = "full";
+				if (kind !== "unknown") stats?.received(parsed.schema_version === 2 ? "legacy" : kind, offer !== "full", retry, !!base && !eligible);
 				if (parsed.vault_id !== String(vaultId) || parsed.revision !== String(expectedRevision) ||
 					parsed.root_hash !== expectedRootHash || !parsed.entries || typeof parsed.entries !== "object" ||
 					Array.isArray(parsed.entries)) throw new Error("清单范围无效");
@@ -183,7 +192,9 @@ export class SnapshotRemote {
 				const decoded = await decodeManifestEntries(ordered, pathMode);
 				return { revision: expectedRevision, rootHash: expectedRootHash, vaultId: parsed.vault_id, ...decoded };
 			} catch (error) {
+				stats?.failed(kind, offer === "full");
 				if (offer === "full") throw error;
+				retry = true;
 				offer = "full";
 			}
 		}

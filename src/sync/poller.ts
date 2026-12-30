@@ -1,6 +1,6 @@
 // Head Poller（spec §10）：远端变化的唯一发现方式是轮询 GetVaultHead。
 // - 轮询 tick 只能请求 Head 和调度 Session，不能调用 vault.getFiles()、adapter.stat 或内容 hash
-// - Head 改变只触发完整 Remote Manifest 下载，不设置 force_audit（spec §4 不变量 11）
+// - Head 改变触发 Session 重建远端清单，不设置 force_audit（spec §4 不变量 11）
 // - 轮询基准间隔默认 20s，收到 GetVaultHead
 //   下发的 sync_interval_ms 后以其为准，±10% 随机抖动；连续失败指数退避，最大 5 分钟
 // - 后台（visibilityState != visible）停止发起新 Session
@@ -121,6 +121,7 @@ export class Poller {
 			if (generation !== this.generation || !this.deps.canPoll()) return;
 			this.failures = 0;
 			if (head) {
+				if (head.unchanged) this.deps.session.diagnostics?.poll();
 				// 服务端下发间隔：以其为后续轮询基准（值域为秒级，bigint→number 无精度损失）
 				if (head.syncIntervalMs > 0n) this.serverIntervalMs = Number(head.syncIntervalMs);
 				if (!head.unchanged || this.deps.needsRecovery?.()) {

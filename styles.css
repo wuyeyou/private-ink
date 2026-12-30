@@ -1371,3 +1371,30 @@ body.is-mobile .pickpen-password-field {
 .pickpen-confirm-body {
 	white-space: pre-line;
 }
+
+.pickpen-diagnostics-section .ink-sync-stats {
+	border-block: 1px solid var(--background-modifier-border);
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+.ink-sync-stats > summary {
+	cursor: pointer;
+	padding-block: var(--size-4-3);
+	font-weight: var(--font-medium);
+}
+.ink-sync-stats .ink-stat-row,
+.ink-sync-stats .ink-stat-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--size-2-1) var(--size-4-2);
+	padding-block: var(--size-2-1);
+	font-variant-numeric: tabular-nums;
+}
+.ink-sync-stats .ink-stat-row > :first-child { color: var(--text-muted); }
+.ink-sync-stats .setting-item-description { margin-block: var(--size-4-2); }
+.ink-sync-stats .ink-stat-actions {
+	justify-content: flex-end;
+	padding-bottom: var(--size-4-3);
+}
+.ink-sync-stats .ink-stat-actions button { flex: 1 0 auto; }

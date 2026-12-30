@@ -2,6 +2,7 @@
 
 import { App, ButtonComponent, Notice, PluginSettingTab, Setting, TFile, type SettingDefinitionGroup, type SettingDefinitionItem } from "obsidian";
 
+import { modes, reasons } from "./sync/diagnostics";
 import { renderAbout } from "./about";
 import { summarizeBlocked } from "./blocked-status";
 import { copyText } from "./clipboard";
@@ -66,7 +67,7 @@ export class PrivateInkSettingTab extends PluginSettingTab {
 				"已删除的文件", "删除", "恢复",
 			]),
 			this.sectionGroup("diagnostics", "诊断", "服务器地址、设备 ID、插件版本与本地日志", [
-				"诊断", "服务器地址", "设备 ID", "插件版本", "调试日志", "日志",
+				"诊断", "同步统计", "服务器地址", "设备 ID", "插件版本", "调试日志", "日志",
 			]),
 			this.sectionGroup("about", "关于", "项目与隐私说明", ["隐私", "许可证"]),
 		];
@@ -555,6 +556,38 @@ class PrivateInkSettingsView {
 			cls: "pickpen-mono",
 			text: `插件版本：${this.plugin.manifest.version}`,
 		});
+
+		const stats = this.plugin.session?.diagnostics;
+		if (stats) {
+			const panel = diagnosticsSectionEl.createEl("details", { cls: "ink-sync-stats" });
+			panel.createEl("summary", { text: "同步统计" });
+			const body = panel.createDiv();
+			const render = () => {
+				body.empty();
+				const s = stats.snapshot();
+				const row = (label: string, value: string) => {
+					const line = body.createDiv({ cls: "ink-stat-row" });
+					line.createSpan({ text: label });
+					line.createSpan({ text: value });
+				};
+				row("最近完成", modes[s.mode] + (s.mode ? " · " + s.ms + " ms" : ""));
+				row("增量已应用 / 收到", s.applied + " / " + s.delta);
+				row("全量已应用 / 收到", s.fullApplied + " / " + s.full);
+				row("增量校验失败", String(s.invalid));
+				row("全量校验失败 / 最终失败", s.badFull + " / " + s.fullFailed);
+				row("最近回退或异常", reasons[s.reason]);
+				row("清单接收量", s.bytes.toLocaleString() + " B");
+				row("无变化轮询 / 对账", s.polls + " / " + s.idle);
+				const desc = body.createDiv({ cls: "setting-item-description" });
+				desc.createDiv({ text: "全量来源 · 首次 " + s.first + " · 基线不可用 " + s.unavailable + " · 主动 " + s.explicit + " · 恢复 " + s.recovery +
+					" · 服务端回退 " + s.server + " · 旧协议 " + s.legacy + " · 重试 " + s.retry });
+				desc.createDiv({ text: "仅本机此库 · 自 " + new Date(s.since).toLocaleString() });
+			};
+			panel.ontoggle = () => { if (panel.open) render(); };
+			const actions = panel.createDiv({ cls: "ink-stat-actions" });
+			new ButtonComponent(actions).setButtonText("刷新").onClick(render);
+			new ButtonComponent(actions).setButtonText("重置统计").onClick(() => { stats.reset(); render(); });
+		}
 
 		this.renderDebugSection(diagnosticsSectionEl);
 	}

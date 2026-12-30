@@ -1,3 +1,4 @@
+import { SyncDiagnostics } from "./diagnostics";
 // 统一 Reconcile Session（spec §9）：插件端只允许一个串行 Session 运行。
 // 启动、切回前台、定时轮询和本地 dirty hint 都只负责 requestRun；并发请求不启动
 // 第二个 Session，只设置 rerun_requested，当前 Session 结束后合并运行下一轮。
@@ -270,7 +271,10 @@ export class ReconcileSession {
 	/** 插件实例已卸载：在途轮次不再继续（卸载不会中断已启动的 Promise 链） */
 	private disposed = false;
 
+	readonly diagnostics: SyncDiagnostics;
+
 	constructor(deps: SessionDeps) {
+		this.diagnostics = new SyncDiagnostics(deps.app);
 		this.deps = deps;
 		this.changes = new LocalChanges(deps.app, normalizePath(deps.pluginDir + "/sync-local-v1.json"), deps.profileId ?? (() => ""), () => deps.baseStore.getBase());
 		this.storageLimitExceeded = !!deps.initialStorageLimitExceeded;
@@ -306,6 +310,7 @@ export class ReconcileSession {
 	dispose(): void {
 		this.wakeRetry?.();
 		this.disposed = true;
+		this.diagnostics.dispose();
 		this.changes.clear(true);
 		this.manualSegment = false;
 		this.pendingManualMessage = null;
@@ -1034,6 +1039,8 @@ export class ReconcileSession {
 			}
 		}
 
+		const stats = this.diagnostics.round(baseStore.getBase() ? "explicit" : "first");
+
 		// 2. 保存打开视图中的未落盘编辑（§9.1 步骤 2，view-sync 复用）
 		this.beginPhase("preparing");
 		const views = await captureAllOpenViews(app);
@@ -1143,7 +1150,8 @@ export class ReconcileSession {
 		) {
 			this.checkActive();
 			if (observed.size) await baseStore.cacheObserved(observed, this.nextDirtyPaths);
-			await this.finishRound(); // 无变化的空轮次也是一次完成的同步
+			await this.finishRound();
+			stats.complete(true);
 			return;
 		}
 
@@ -1163,7 +1171,7 @@ export class ReconcileSession {
 			}
 			const candidate = base && baseModeMatches && !forceManifest && !this.baseEpochStale() &&
 				base.device_id === settings.deviceId ? base : undefined;
-			const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode, candidate, () => this.checkActive());
+			const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode, candidate, () => this.checkActive(), stats);
 			remoteEntries = manifest.entries;
 			remoteRepairs = manifest.repairs ?? [];
 		}
@@ -1376,6 +1384,7 @@ export class ReconcileSession {
 					entries: planResult.target_entries,
 					path_mode: pathMode,
 				}, { unverified, outOfScope, deferred, onMismatch, observed, untouched, dirty: this.nextDirtyPaths });
+				stats.complete();
 			} else if (planResult.target_root_hash !== head.rootHash) {
 				debugLog.warn("[pickpen] 目标树与远端 Head 不符，本轮不写 Base（避免落盘不自洽的基线）");
 			}
@@ -1633,6 +1642,7 @@ export class ReconcileSession {
 		await pendingStore.clear();
 		await this.applier.cleanupTemp(this.tmpDir);
 		await this.finishRound();
+		stats.complete();
 	}
 
 	private warnSkippedRename(actions: SyncPlan["apply_actions"], skipped: Set<string>): void {
@@ -1682,7 +1692,8 @@ export class ReconcileSession {
 		if (head.rootHash === pending.target_root_hash) {
 			// Commit 已成功：完成本地落地并更新 Base
 			try {
-				const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode);
+				const recovery = this.diagnostics.round("recovery");
+				const manifest = await remote.getManifest(head.revision, head.rootHash, pathMode, undefined, undefined, recovery);
 				this.checkActive();
 				const filter = this.buildFilter(settings);
 				const skippedPaths = new Set<string>();
@@ -1913,6 +1924,7 @@ export class ReconcileSession {
 					outOfScope: isOutOfScope,
 				});
 				await pendingStore.clear();
+				recovery.complete();
 				this.forceAudit = true; // 落地后完整审计校正本地状态
 				this.lastError = "";
 				this.clearApplyBlocked();
