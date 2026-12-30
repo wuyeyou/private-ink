@@ -30,7 +30,7 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 
 ### 手动安装
 
-下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.3.0.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
+下载 [Releases](https://github.com/wuyeyou/private-ink/releases) 中的 `private-ink-0.3.1.zip`，不要选择 GitHub 自动生成的源码压缩包。解压至库的 `.obsidian/plugins/`，确认文件路径为 `private-ink/manifest.json`、`private-ink/main.js`、`private-ink/styles.css`。重启 Obsidian 后启用。发行页另有独立插件文件、许可和 SHA256SUMS。
 
 ## 部署服务端
 
@@ -41,14 +41,14 @@ BRAT 从 GitHub 读取发行文件，独立于同步服务。公开仓库无需�
 在安装了 Git、Node.js 24、npm 和 Python 3 的电脑上执行。部署脚本还需 Bash、SSH、SCP 和 tar。
 
 ```sh
-git clone --branch 0.3.0 https://github.com/wuyeyou/private-ink.git
+git clone --branch 0.3.1 https://github.com/wuyeyou/private-ink.git
 cd private-ink
 npm ci
 npm run build:server
 npm run package
 ```
 
-输出为 `dist/ink.cjs` 和 `dist/private-ink-0.3.0.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
+输出为 `dist/ink.cjs` 和 `dist/private-ink-0.3.1.zip`。使用现成插件时可跳过最后一步。服务端依赖已打包，运行时只需 Node.js 24。源代码检查可运行 `npm run typecheck && npm run lint && npm test`。
 
 ### 仅本机试用
 
@@ -207,3 +207,15 @@ systemctl start private-ink ink-snapshot.timer
 感谢 [Pickpen Sync](https://github.com/recurengine/pickpen) 的作者和贡献者。Private Ink 源自 Pickpen Sync 1.8.3，继承了快照同步、加密、冲突处理和历史管理等技术实现，并独立维护自己的客户端和单用户服务端。项目不提供 Pickpen 官方账号、支付、推广或错误上报服务，不要求兼容其官方服务器。
 
 采用 [MIT 许可证](LICENSE)，保留原始版权声明。另见 [第三方许可](THIRD_PARTY_NOTICES.md) 和 [维护约定](AGENTS.md)。
+
+## 0.3.1 同步统计
+
+在设置的「诊断 → 同步统计」展开查看，点「刷新」读取本机计数，无需开启调试日志。「重置统计」只清空此设备此本地库的统计，不影响笔记、恢复记录或服务器。切换绑定不会自动分组，比较前可以重置。客户端与服务端可从 0.3.0 分别升级，按上文覆盖发行文件或替换服务端程序并重启即可。回退时同样先完成同步并备份，再换回 0.3.0 的程序文件，保留配置和数据。无需数据库迁移。
+
+服务端每运行一小时向 systemd journal 输出一行活动汇总，正常 SIGTERM 停服补写尾段。可在项目根目录运行以下只读查询，把主机名换成 SSH 别名。
+
+```sh
+ssh sync.example.org 'journalctl -u private-ink --since "7 days ago" --no-pager -o cat --grep=ink_stats_v1' | python3 deploy/stats.py
+```
+
+统计包含查询时间内写出的整个周期，缺字段按零计算。没有活动、当前周期未结束、日志轮转或进程被强杀都可能缺少样本。详见[口径和判断方法](TESTING.md#031-同步统计)及[隐私说明](PRIVACY.md)。
