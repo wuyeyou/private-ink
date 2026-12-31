@@ -1,4 +1,5 @@
 import base64
+import json
 
 from client import PHONE, ROOT, adb, capture, read, settings_viewport, wait
 from client import android as a
@@ -61,6 +62,18 @@ def equal(expected):
     return left["ids"]
 
 
+def verify_transfer(marker, path, expected):
+    # This is a test of one new encrypted object per barrier, without dedup.
+    mark = json.loads((ROOT / marker).read_text())
+    (ROOT / marker).unlink()
+    obj = d("object", path, mark["size"])
+    print(marker, "plain", len(expected), "cipher", obj["size"], "prefix", mark["size"],
+          "revision", obj["revision"], "versions", obj["versions"])
+    assert 0 < mark["size"] <= obj["size"]
+    assert obj["prefix"] == mark["prefix"] and obj["size"] == len(expected) + 42
+    assert obj["versions"] == 1
+
+
 def exercise(start, stop, element, smoke, upgrade):
     name = "Cross.md"
     first = b"# Private Ink\n\nLinux to Android\n"
@@ -98,8 +111,6 @@ def exercise(start, stop, element, smoke, upgrade):
 
 
 def more(start, stop, element, expected, name, fid, upgrade):
-    import json
-
     def saved():
         try:
             raw = json.loads(
@@ -182,6 +193,7 @@ def more(start, stop, element, expected, name, fid, upgrade):
     print("Android commit POSTs", commits.stat().st_size - before)
     assert commits.stat().st_size == before + 1
     assert a("history", a("status")["ids"]["Reload.md"]) == 1
+    verify_transfer("blocked", "Reload.md", expected["Reload.md"])
     print("reload during upload OK")
     (ROOT / "pause").touch()
     expected["Upload.md"] = b"upload interrupted\n" * 500
@@ -197,6 +209,7 @@ def more(start, stop, element, expected, name, fid, upgrade):
     assert read("A", "Upload.md") == expected["Upload.md"], "after restart before manual sync"
     sync(a)
     equal(expected)
+    verify_transfer("partial", "Upload.md", expected["Upload.md"])
     print("partial upload recovered")
     before = commits.stat().st_size
     expected["Retry.md"] = b"commit result unknown"

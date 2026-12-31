@@ -22,6 +22,7 @@ from client import desktop as d
 sdk = Path(os.environ["ANDROID_HOME"])
 package = "md.obsidian"
 children = []
+host_only = "--host-io" in sys.argv
 previous = os.environ.get("INK_LAB_UPGRADE_FROM")
 version = json.loads(Path("manifest.json").read_text())["version"]
 
@@ -139,9 +140,10 @@ def setup():
     plugins = conf / "plugins"
     probe = plugins / "ink-lab"
     probe.mkdir(parents=True)
-    stage_plugin(version)
-    (plugins / "private-ink/data.json").write_text('{"autoSync":false}')
-    (conf / "community-plugins.json").write_text('["private-ink","ink-lab"]')
+    if not host_only:
+        stage_plugin(version)
+        (plugins / "private-ink/data.json").write_text('{"autoSync":false}')
+    (conf / "community-plugins.json").write_text(json.dumps(["ink-lab"] if host_only else ["private-ink", "ink-lab"]))
     (probe / "manifest.json").write_text(
         json.dumps(
             {
@@ -217,6 +219,8 @@ def setup():
     adb("push", str(conf), PHONE + "/")
     start()
     element("Trust author and enable plugins")
+    if host_only:
+        return
     for c in (d, a):
         state = c("status")
         assert state["version"] == (previous if previous and c == a else version) and state["mobile"] == (c == a)
@@ -228,7 +232,20 @@ def setup():
 
 
 def run():
+    if previous and (host_only or "--reliability" in sys.argv):
+        raise ValueError("Use a single version for reliability tests")
     setup()
+    if host_only:
+        failures = []
+        for i in range(4):
+            failures.extend(a("host-io", i))
+        print("Vault.create / modify / createBinary: 600 each. Mismatches", failures)
+        assert not failures, "host write mismatch"
+        return
+    if "--reliability" in sys.argv:
+        from reliability import exercise_reliability
+        exercise_reliability(start, stop)
+        return
     from scenarios import exercise
 
     def upgrade():

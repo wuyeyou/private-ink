@@ -47,3 +47,10 @@ sh tests/cross-platform/run.sh
 可选升级演练要求本地已有可信的 dist/private-ink-0.2.5.zip。在项目根目录运行 `INK_LAB_UPGRADE_FROM=0.2.5 sh tests/cross-platform/run.sh`，不要附加 --smoke。桌面及服务端使用当前构建，Android 从旧版开始。旧版离线编辑落盘并强停后，仅推送新版 main.js、styles.css 和 manifest.json 到一次性设备。重启后核对版本、设备 ID、绑定、正文、文件 ID 和历史，并继续其余完整场景。该操作不涉及线上 BRAT 下载。
 
 0.3.1 的升级验收使用 `INK_LAB_UPGRADE_FROM=0.3.0 sh tests/cross-platform/run.sh`。完整模式核对代理观察到的增量与 Android 本机收到、已应用计数分别增加一次，检查热重载后保留统计。两端通过测试探针打开真实设置页，点击统计摘要，检查展开宽度和横向溢出，保存 diagnostics-D.png 和 diagnostics-A.png，再点击重置并核对计数。桌面通过调试连接保持 1280×800 视口，避免仅截屏时改变布局。图片包含临时设备信息，请勿上传。
+
+### Android 文件可靠性专项
+
+- `sh tests/cross-platform/run.sh --host-io` 在新建的 Android 库中只装 ink-lab，未安装 Private Ink。分四批各运行 150 组 Vault 文本创建、修改、二进制创建，立即用 adapter 读回。只记录类型、序号、字节数（样本全为 ASCII）和索引大小。有任何不一致即失败。适合单独排查宿主，不用作跳过正式联测的依据。
+- `sh tests/cross-platform/run.sh --reliability` 每次创建一对加密设备，完成 4 轮上传强停、重载、异段编辑，最后测试合法空文件及清空。第 1、3 轮尽量维持原时序，第 2、4 轮增加独立读回。正文首字符按轮次变化，防止对象复用绕过 PUT。测试代理截获密文首块，后续按稳定文件 ID 读取历史对象，核对对象摘要、首块、加密长度与提交次数。临时摘要随测试目录清除。
+- 版本对照时在两个临时目录分别导出目标 Git 提交，使用同一份 tests/cross-platform 目录和匹配的依赖，分别运行专项。专项模式不与 INK_LAB_UPGRADE_FROM 同用。最终仍需跑完整升级流程。
+- 常规 write 指令在 Vault API 返回后读回正文，输入不符立即失败，不重写。完整模式在强停前后及启动后另行检查。若出现异常请保留失败批次，禁止把意外空文件当作预期空文件或以重跑成功替代分析。

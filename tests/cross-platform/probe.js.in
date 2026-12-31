@@ -46,6 +46,26 @@ module.exports = class extends Plugin {
     const { vault: v, plugins: m, workspace: w } = this.app;
     const id = "private-ink",
       plugin = () => m.plugins[id];
+    if (op === "host-io") {
+      if (plugin() || !Platform.isAndroidApp) throw Error("Expected isolated Android without sync");
+      const failures = [];
+      for (let i = 0; i < 150; i++) {
+        const index = args[0] * 150 + i;
+        const text = i % 2 ? "upload interrupted\n".repeat(500) : "must survive reload";
+        const verify = async (kind, f, expected) => {
+          const actual = await v.adapter.read(f.path);
+          if (actual !== expected) failures.push([kind, index, expected.length, actual.length, f.stat.size]);
+        };
+        const f = await v.create("Stress" + index + ".md", text);
+        await verify("create", f, text);
+        const edit = "first\nmiddle\nBob\n";
+        await v.modify(f, edit);
+        await verify("modify", f, edit);
+        const binary = await v.createBinary("Binary" + index + ".md", new TextEncoder().encode(text).buffer);
+        await verify("binary", binary, text);
+      }
+      return failures;
+    }
     await until(() => plugin()?.localHint?.registered);
     const p = plugin(),
       s = p.session;
@@ -109,9 +129,14 @@ module.exports = class extends Plugin {
         await s.requestManualRun("");
         await s.waitIdle();
         return status();
+      case "unchecked-write":
       case "write":
         if (file()) await v.modify(file(), content);
         else await v.create(name, content);
+        if (op === "write") {
+          const actual = await v.adapter.read(name);
+          if (actual !== content) throw Error("Vault input mismatch " + content.length + "/" + actual.length);
+        }
         return;
       case "binary":
         await v.createBinary(
@@ -130,6 +155,18 @@ module.exports = class extends Plugin {
       case "show":
         await w.getLeaf().openFile(file(), { state: { mode: "preview" } });
         return;
+      case "object": {
+        const entry = p.baseStore.getBase().entries[name];
+        const versions = (await p.remote.listFileVersions(entry.file_id, 50, "")).versions;
+        const hash = entry.content_hash;
+        if (!versions.some(v => v.contentHash === hash)) throw Error("missing history");
+        const blob = await p.remote.getBlob(hash, 0n, "", entry.file_id);
+        const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+          n => n.toString(16).padStart(2, "0")).join("");
+        if (await digest(blob) !== hash) throw Error("object mismatch");
+        return { size: blob.byteLength, prefix: await digest(blob.slice(0, content)),
+          versions: versions.length, revision: p.baseStore.getBase().base_revision };
+      }
       case "history":
         return (await p.remote.listFileVersions(name, 50, "")).versions.length;
       case "auto":

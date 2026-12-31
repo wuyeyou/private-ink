@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // Only Android uses this loopback relay. Never log URLs or request bodies.
 import http from "node:http";
 import fs from "node:fs";
@@ -39,8 +40,21 @@ http
     );
     up.on("error", () => res.destroy());
     res.on("close", () => up.destroy());
+    // Synthetic vault only. Match this exact encrypted prefix to the later
+    // history object. Never store the bytes, upload URL or grant.
+    const mark = (name, chunk) => {
+      fs.writeFileSync(file(name), JSON.stringify({
+        size: chunk.length,
+        prefix: createHash("sha256").update(chunk).digest("hex"),
+      }), { flag: "wx" });
+    };
     if (active("reload") && req.method === "PUT") {
-      fs.writeFileSync(file("blocked"), "");
+      req.once("readable", () => {
+        const chunk = req.read();
+        if (!chunk) return;
+        req.unshift(chunk);
+        mark("blocked", chunk);
+      });
       const timer = setInterval(() => {
         if (active("reload") && !res.destroyed) return;
         clearInterval(timer);
@@ -52,7 +66,7 @@ http
       req.once("data", (chunk) => {
         req.pause();
         up.write(chunk.subarray(0, 1));
-        fs.writeFileSync(file("partial"), "");
+        mark("partial", chunk);
       });
       return;
     }
