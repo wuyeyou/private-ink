@@ -1309,3 +1309,109 @@ it("counts only applied pulls and accurately measures fallback after a damaged d
 	expect(report.downloadBytes).toBeGreaterThan(0);
 	expect(summary).not.toMatch(/sensitive|private-content|password|\.md/);
 });
+
+it.each([0, 8192])("keeps Android short creates (%i bytes) out of the vault and retries from Pending", async length => {
+	setPlatform({ isMobile: true, isDesktopApp: false, isAndroidApp: true });
+	const { a, b } = await devices("isolated-password");
+	const path = "incoming.md";
+	const body = "upload interrupted\n".repeat(500);
+	a.write(path, body);
+	await a.sync();
+	const id = a.baseStore.getBase()!.entries[path].file_id!;
+	const adapter = b.vaultApi.adapter;
+	const write = adapter.writeBinary.bind(adapter);
+	let injected = 0;
+	vi.spyOn(adapter, "writeBinary").mockImplementation(async (p, data) => {
+		// The encrypted download is longer. Only truncate creation of the plaintext.
+		if (data.byteLength === body.length) {
+			injected++;
+			return write(p, data.slice(0, length));
+		}
+		return write(p, data);
+	});
+	await b.session.requestManualRun();
+	expect(injected).toBeGreaterThan(0);
+	expect(existsSync(b.abs(path))).toBe(false);
+	expect(b.pendingStore.getPending()).toBeTruthy();
+	expect(b.status().allSynced).toBe(false);
+	b.session.dispose();
+	const next = await mount(root, b, b.settings.vaultId);
+	await next.sync();
+	await a.sync();
+	expect(next.pendingStore.getPending()).toBeNull();
+	expect(next.read(path)).toBe(body);
+	expect(a.read(path)).toBe(body);
+	expect(next.baseStore.getBase()!.entries[path].file_id).toBe(id);
+	expect((await a.remote.listFileVersions(id)).versions).toHaveLength(1);
+});
+
+it.each([false, true])("preserves a note created during Android staging (event=%s)", async event => {
+	setPlatform({ isMobile: true, isDesktopApp: false, isAndroidApp: true });
+	const { a, b } = await devices("isolated-password");
+	a.write("late.md", "remote");
+	await a.sync();
+	const adapter = b.vaultApi.adapter;
+	const write = adapter.writeBinary.bind(adapter);
+	vi.spyOn(adapter, "writeBinary").mockImplementation(async (p, data) => {
+		await write(p, data);
+		if (!p.includes("/tmp/create-") || existsSync(b.abs("late.md"))) return;
+		if (event) b.write("late.md", "independent local note");
+		else writeFileSync(b.abs("late.md"), "independent local note");
+	});
+	await b.session.requestManualRun();
+	if (event) {
+		// The event requests a second round. Both independent notes must survive.
+		const copies = Object.keys(await b.manifest()).filter(isConflictCopyPath);
+		expect(copies).toHaveLength(1);
+		expect(b.read(copies[0])).toBe("independent local note");
+		expect(b.read("late.md")).toBe("remote");
+		expect(b.pendingStore.getPending()).toBeNull();
+	} else {
+		expect(b.read("late.md")).toBe("independent local note");
+		expect(b.pendingStore.getPending()).toBeTruthy();
+	}
+	expect(a.read("late.md")).toBe("remote");
+});
+
+it("allows empty Android notes, intentional clearing and recovery of the encrypted prior version", async () => {
+	setPlatform({ isMobile: true, isDesktopApp: false, isAndroidApp: true });
+	const { a, b } = await devices("isolated-password");
+	const path = "empty.md";
+	const body = "upload interrupted\n".repeat(500);
+	let id = "";
+	for (const value of ["", body, ""]) {
+		a.write(path, value);
+		await a.sync();
+		await b.sync();
+		expect(b.read(path)).toBe(value);
+		const current = b.baseStore.getBase()!.entries[path].file_id!;
+		if (!id) id = current;
+		expect(current).toBe(id);
+	}
+	const { versions } = await b.remote.listFileVersions(id);
+	expect(versions).toHaveLength(3);
+	const prior = await b.remote.getBlob(versions[1].contentHash, 0n, "", id);
+	expect(prior.length).toBe(body.length + BLOB_OVERHEAD_BYTES);
+	b.write(path, await openForLocal(prior));
+	await b.sync();
+	await a.sync();
+	expect(a.read(path)).toBe(body);
+});
+
+it("keeps a conflicting local clear when the other device edited the first paragraph", async () => {
+	const { a, b } = await devices("isolated-password");
+	a.write("x.md", "first\nmiddle\nlast\n");
+	await a.sync();
+	await b.sync();
+	a.write("x.md", "Alice\nmiddle\nlast\n");
+	b.write("x.md", "");
+	await a.sync();
+	await b.sync();
+	await a.sync();
+	const copies = Object.keys(await b.manifest()).filter(isConflictCopyPath);
+	expect(copies).toHaveLength(1);
+	for (const client of [a, b]) {
+		expect(client.read("x.md")).toBe("Alice\nmiddle\nlast\n");
+		expect(client.read(copies[0])).toBe("");
+	}
+});

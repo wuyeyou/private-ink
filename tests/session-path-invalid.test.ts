@@ -43,7 +43,13 @@ function fakeDeps(overrides: {
 	};
 	let pending = overrides.pending ?? null;
 	const files = (overrides.files ?? []).map((path) => ({ path, stat: { mtime: 1, size: 2 } }));
-	const writeBinary = vi.fn(async () => {});
+	const disk = new Map<string, ArrayBuffer>();
+	const writeBinary = vi.fn(async (path: string, bytes: ArrayBuffer) => { disk.set(path, bytes); });
+	const rename = vi.fn(async (from: string, to: string) => {
+		if (!disk.has(from) || disk.has(to)) throw new Error("invalid rename");
+		disk.set(to, disk.get(from)!);
+		disk.delete(from);
+	});
 	const head = {
 		revision: 1n,
 		rootHash: overrides.headRoot,
@@ -72,11 +78,12 @@ function fakeDeps(overrides: {
 				vault: {
 					configDir: ".obsidian",
 					adapter: {
-						readBinary: vi.fn(async () => new Uint8Array()),
+						readBinary: vi.fn(async (path: string) => disk.get(path) ?? new ArrayBuffer(0)),
+						rename,
 						writeBinary,
 						stat: vi.fn(async () => null),
 						read: vi.fn(async () => ""),
-						exists: vi.fn(async () => false),
+						exists: vi.fn(async (path: string) => disk.has(path)),
 						mkdir: vi.fn(async () => {}),
 						rmdir: vi.fn(async () => {}),
 					},
@@ -338,7 +345,12 @@ describe("Android 平台不可落地路径", () => {
 			await waitForIdle(session);
 
 			expect(writeBinary).toHaveBeenCalledTimes(1);
-			expect(writeBinary).toHaveBeenCalledWith(OK, expect.anything());
+			const stage = writeBinary.mock.calls[0][0];
+			expect(stage).toMatch(/^\.obsidian\/plugins\/pickpen\/tmp\/create-.*\.tmp$/);
+			expect(deps.app.vault.adapter.rename).toHaveBeenCalledTimes(1);
+			expect(deps.app.vault.adapter.rename).toHaveBeenCalledWith(stage, OK);
+			expect(await deps.app.vault.adapter.exists(OK)).toBe(true);
+			expect(await deps.app.vault.adapter.exists(ANDROID_BAD)).toBe(false);
 			expect(writeBinary).not.toHaveBeenCalledWith(ANDROID_BAD, expect.anything());
 			expect(clear).toHaveBeenCalled();
 			expect(saveBase).toHaveBeenCalled();

@@ -6,7 +6,7 @@
 //   顺序颠倒会读到已被远端内容覆盖的源（配置副本因此退化为注定 12021 的 GetBlob）
 // - 批量应用分批（25 文件或 50ms）checkpoint pending 并让出事件循环（§10.1）
 
-import { App, normalizePath } from "obsidian";
+import { App, normalizePath, Platform } from "obsidian";
 
 import { isTooBig } from "../excludes";
 import { openForLocal, remoteHash } from "../crypto/vault-key-store";
@@ -20,6 +20,7 @@ import type { ApplyAction, ConflictCopy, DownloadItem } from "./types";
 import {
 	CONTENT_BUDGET,
 	createYieldControl,
+	newUUID,
 	mapConcurrent,
 	UNKNOWN_SIZE_BYTES,
 	type YieldControl,
@@ -60,6 +61,31 @@ export class Applier {
 		private readonly pluginDir: string,
 		private readonly checkActive?: () => void,
 	) {}
+
+	// Android 上新建文件偶尔会成功返回却只写入前缀。只在私有临时区
+	// 创建明文，核对后再发布到空路径，避免下一轮把短写当作用户编辑。
+	private async createVerified(path: string, content: Uint8Array): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		const stage = normalizePath(`${this.pluginDir}/tmp/create-${newUUID()}.tmp`);
+		await ensureParentDirs(this.app, path);
+		let published = false;
+		try {
+			await writeLocalFileWithRetry(this.app, stage, content);
+			const actual = new Uint8Array(await adapter.readBinary(stage));
+			if (actual.length !== content.length) throw new Error("临时文件写入长度不符，已停止应用");
+			for (let i = 0; i < actual.length; i++) {
+				if (actual[i] !== content[i]) throw new Error("临时文件写入内容不符，已停止应用");
+			}
+			if (await adapter.exists(path)) throw new Error("写入期间目标已出现，已停止应用");
+			this.checkActive?.();
+			await adapter.rename(stage, path);
+			published = true;
+		} finally {
+			if (!published) {
+				try { await adapter.remove(stage); } catch { /* 后续 cleanupTemp 继续清理 */ }
+			}
+		}
+	}
 
 	/** 磁盘上是否存在（覆盖 vault 索引之外的路径；exists 抛错按不存在处理） */
 	private async existsOnDisk(path: string): Promise<boolean> {
@@ -250,7 +276,8 @@ export class Applier {
 					const blob = await this.remote.getBlob(cc.content_hash, expectedRevision, expectedRootHash);
 					content = await openForLocal(blob);
 				}
-				await writeLocalFile(this.app, cc.path, content);
+				if (Platform.isAndroidApp) await this.createVerified(cc.path, content);
+				else await writeLocalFile(this.app, cc.path, content);
 
 			} catch (err) {
 				processed = false;
@@ -410,7 +437,8 @@ export class Applier {
 				}
 				// 目标已存在且已是目标内容 → 幂等跳过；存在性判定一并覆盖索引之外的路径
 				const indexed = this.app.vault.getFileByPath(action.path) !== null;
-				if (indexed || (await this.existsOnDisk(action.path))) {
+				const existing = indexed || (await this.existsOnDisk(action.path));
+				if (existing) {
 					const disk = await this.app.vault.adapter.readBinary(action.path);
 					const diskHash = await remoteHash(disk); // 明文 → 远端寻址哈希（与 action.content_hash 同口径）
 					if (diskHash === action.content_hash) {
@@ -433,7 +461,8 @@ export class Applier {
 					continue;
 				}
 				try {
-					await writeLocalFileWithRetry(this.app, action.path, content);
+					if (Platform.isAndroidApp && !existing) await this.createVerified(action.path, content);
+					else await writeLocalFileWithRetry(this.app, action.path, content);
 					written.set(action.path, action.content_hash);
 				} catch (err) {
 					if (isBusyPathError(err)) {
